@@ -443,7 +443,7 @@ const Logic = (() => {
           return F(tv, go(t.b, e2));
         }
         case 'q': {
-          const tv = t.ty || conv(t.v) || (t.q === 'ι' || t.q === 'σ' ? TV() : B('e'));
+          const tv = t.ty || conv(t.v) || (t.q === 'ι' || t.q === 'σ' || eventVar(t.v) ? TV() : B('e'));
           const e2 = new Map(env); e2.set(t.v, tv);
           const bt = go(t.b, e2);
           need(bt, T, `Body of ${t.q}${t.v} must be type t`);
@@ -466,8 +466,12 @@ const Logic = (() => {
           if (o === '¬') { need(go(t.a[0], env), T, '¬ needs type t'); return T; }
           if (['∧', '∨', '→', '↔'].includes(o)) { t.a.forEach(x => need(go(x, env), T, `${o} needs type t`)); return T; }
           if (o === '=' || o === '≠') { const a = go(t.a[0], env), b = go(t.a[1], env); need(a, b, `Both sides of ${o} must have the same type`); return T; }
-          if (o === '⊕') { t.a.forEach(x => need(go(x, env), B('e'), '⊕ joins individuals (type e)')); return B('e'); }
-          if (o === '⊑') { t.a.forEach(x => need(go(x, env), B('e'), '⊑ relates individuals (type e)')); return T; }
+          if (o === '⊕' || o === '⊑') {
+            const tys = t.a.map(x => go(x, env));
+            const sort = tys.map(y => prune(y, S)).find(y => y.b !== undefined && y.b !== 't' && y.b !== 'n') || B('e');
+            tys.forEach(y => need(y, sort, `${o} ${o === '⊕' ? 'joins' : 'relates'} two things of one sort (here type ${sort.b})`));
+            return o === '⊕' ? sort : T;
+          }
           if (['<', '>', '≤', '≥'].includes(o)) { t.a.forEach(x => need(go(x, env), N, `${o} compares numbers (type n)`)); return T; }
           t.a.forEach(x => need(go(x, env), N, `${o} needs numbers (type n)`)); return N;
         }
@@ -483,10 +487,21 @@ const Logic = (() => {
   /* ───────────────────────── Models & evaluation ───────────────────────── */
   class EvalError extends Error {}
   const isFn = v => v && typeof v === 'object' && typeof v.fn === 'function';
+  // Which sort a binder ranges over: the one whose type the variable has (written on the binder,
+  // or given by the theory's variable conventions), or failing that the one whose variable
+  // letters it uses, as long as that sort has members. Anything else ranges over the individuals.
+  const eventVar = name => /^e(_?\d+)?'*$/.test(name);
+  function sortFor(t, model) {
+    const sorts = model.sorts || [];
+    const ty = t.ty || (model.conv && model.conv(t.v));
+    if (ty) return (ty.b !== undefined && ty.b !== 'e' && sorts.find(s => s.type === ty.b)) || null;
+    return sorts.find(s => s.members.length && s.re.test(t.v)) || null;
+  }
+  const universe = model => model.universe || model.domain;
   function valEq(a, b, model) {
     if (isFn(a) || isFn(b)) {
       if (!isFn(a) || !isFn(b)) return false;
-      return model.domain.every(d => { try { return valEq(a.fn(d), b.fn(d), model); } catch { return false; } });
+      return universe(model).every(d => { try { return valEq(a.fn(d), b.fn(d), model); } catch { return false; } });
     }
     return a === b;
   }
@@ -508,8 +523,48 @@ const Logic = (() => {
     return out.map(x => x.trim()).filter(x => x !== '');
   }
 
+  /* ───────────────────────── Sorts ─────────────────────────
+     Individuals (D, type e) and events (E, type v) are built in. A model declares further
+     sorts, each with its own domain, type and variable letters:
+         @sort T : i time vars=t shape=diamond sums
+         T = {t1, t2, t3}
+     "sums" closes the sort under ⊕. The same line can restate E to change its options.  */
+  const SHAPES = ['diamond', 'hexagon', 'square', 'circle'];
+  function readSorts(src) {
+    const sorts = new Map([['E', { key: 'E', type: 'v', name: 'event', vars: ['e'], shape: 'square', sums: false, builtin: true, members: [] }]]);
+    const errors = [];
+    String(src || '').split('\n').forEach((raw, ln) => {
+      const line = raw.replace(/(^|\s)(#|\/\/).*$/, '').trim();
+      if (!/^@sort\b/.test(line)) return;
+      const m = /^@sort\s+([\p{L}_][\p{L}\p{N}_']*)\s*:\s*([\p{L}_][\p{L}\p{N}_']*)\s*(.*)$/u.exec(line);
+      if (!m) { errors.push({ line: ln + 1, msg: 'Expected  @sort T : i time' }); return; }
+      if (/^(D|domain|D_e|De)$/i.test(m[1]) || m[2] === 'e' || m[2] === 't') { errors.push({ line: ln + 1, msg: 'D (type e) is always the individuals and t the truth values; give a new sort its own letter and type' }); return; }
+      const s = { key: m[1], type: m[2], decl: ln };
+      for (const word of m[3].split(/\s+/).filter(Boolean)) {
+        const kv = /^(\w+)=(.+)$/.exec(word);
+        if (word === 'sums') s.sums = true;
+        else if (kv && kv[1] === 'vars') s.vars = kv[2].split(',').filter(Boolean);
+        else if (kv && kv[1] === 'shape') s.shape = kv[2];
+        else if (!kv && !s.name) s.name = word;
+      }
+      sorts.set(s.key, { members: [], sums: false, ...sorts.get(s.key), ...s });
+    });
+    let k = 0;
+    for (const s of sorts.values()) {
+      if (!s.name) s.name = s.key.toLowerCase();
+      if (!s.vars || !s.vars.length) s.vars = [s.key.toLowerCase()];
+      if (!SHAPES.includes(s.shape)) s.shape = s.builtin ? 'square' : SHAPES[k % SHAPES.length];
+      if (!s.builtin) k++;
+      s.re = new RegExp(`^(${s.vars.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(_?\\d+)?'*$`, 'u');
+    }
+    return { sorts, errors };
+  }
+  const sortKey = name => (/^(events|D_v|Dv)$/.test(name) ? 'E' : name);
+
   function parseModel(src, consts = new Map()) {
-    const model = { domain: [], vals: new Map(), errors: [] };
+    const model = { domain: [], events: [], vals: new Map(), errors: [] };
+    const declared = readSorts(src);
+    model.errors.push(...declared.errors);
     const lines = String(src || '').split('\n');
     const pending = []; const cumulative = new Set();
     lines.forEach((raw, ln) => {
@@ -519,6 +574,7 @@ const Logic = (() => {
         const dm = /^@(\w+)\s*(.*)$/.exec(line);
         if (dm && dm[1] === 'sums') model.sums = true;
         else if (dm && dm[1] === 'cumulative') dm[2].split(/[\s,]+/).filter(Boolean).forEach(n => cumulative.add(n));
+        else if (dm && dm[1] === 'sort') return;
         else model.errors.push({ line: ln + 1, msg: `Unknown directive ${line}` });
         return;
       }
@@ -530,6 +586,11 @@ const Logic = (() => {
         model.domain = splitTop(inner).map(x => x.trim());
         return;
       }
+      // E = {e1, e2}, T = {t1, t2}: the members of a sort, kept apart from the individuals so ∀x never ranges over them.
+      if (declared.sorts.has(sortKey(name))) {
+        declared.sorts.get(sortKey(name)).members = splitTop(rhs.replace(/^[{[]|[}\]]$/g, '')).map(x => x.trim());
+        return;
+      }
       pending.push({ name, rhs, ln });
     });
     model.atoms = model.domain.slice();
@@ -538,11 +599,21 @@ const Logic = (() => {
       model.domain = allSums(model.atoms);
     }
     model.cumulative = cumulative;
+    model.sorts = [...declared.sorts.values()];
+    for (const s of model.sorts) {
+      s.atoms = s.members.slice();
+      if (s.sums) {
+        if (s.atoms.length > 10) model.errors.push({ line: 0, msg: `Sums: only the first 10 ${s.name}s are combined` });
+        s.members = allSums(s.atoms);
+      }
+    }
+    model.events = declared.sorts.get('E').members;
+    model.universe = model.domain.concat(...model.sorts.map(s => s.members));
     for (const { name, rhs, ln } of pending) {
-      try { model.vals.set(name, parseValue(rhs, name)); }
+      try { model.vals.set(name, parseValue(rhs, name, ln)); }
       catch (e) { model.errors.push({ line: ln + 1, msg: e.message }); }
     }
-    function parseValue(rhs, name) {
+    function parseValue(rhs, name, ln) {
       if (/^(true|T|⊤)$/.test(rhs)) return true;
       if (/^(false|F|⊥)$/.test(rhs)) return false;
       if (/^-?\d+(\.\d+)?$/.test(rhs)) return parseFloat(rhs);
@@ -552,7 +623,8 @@ const Logic = (() => {
           const t = /^[(<⟨](.*)[)>⟩]$/.exec(it);
           return t ? splitTop(t[1]) : [it];
         });
-        let arity = tuples.length ? tuples[0].length : Math.max(1, arityOf(consts.get(name)));
+        const declared = Number(lines[ln].match(/# arity=(\d+)/)?.[1]);
+        const arity = tuples.length ? tuples[0].length : declared || Math.max(1, arityOf(consts.get(name)));
         if (tuples.some(t => t.length !== arity)) throw new Error(`Tuples in ${name} have different lengths`);
         for (const t of tuples) for (let i = 0; i < t.length; i++) if (t[i].includes('⊕')) t[i] = sumOf(t[i]);
         if (arity === 1 && cumulative.has(name)) { const c = closeUnderSum(tuples.map(t => t[0])); tuples.length = 0; c.forEach(x => tuples.push([x])); }
@@ -560,7 +632,7 @@ const Logic = (() => {
         v.tuples = tuples; v.arity = arity;
         return v;
       }
-      if (/^[\p{L}_][\p{L}\p{N}_']*$/u.test(rhs) && (model.domain.includes(rhs))) return rhs;
+      if (/^[\p{L}_][\p{L}\p{N}_']*$/u.test(rhs) && model.universe.includes(rhs)) return rhs;
       if (model.vals.has(rhs)) return model.vals.get(rhs);
       const term = parseTerm(rhs);
       return evaluate(term, model);
@@ -575,9 +647,9 @@ const Logic = (() => {
       case 'id': {
         if (env.has(t.n)) return env.get(t.n);
         if (model.vals.has(t.n)) return model.vals.get(t.n);
-        if (model.domain.includes(t.n)) return t.n;
+        if (universe(model).includes(t.n)) return t.n;
         if (t.n === 'atom') return { fn: x => partsOf(x).length === 1 };
-        if (t.n === 'star') return { fn: P => ({ fn: x => { const ps = model.domain.filter(y => partOf(y, x) && P.fn(y) === true); return ps.length > 0 && sumOf(...ps) === sumOf(x); } }) };
+        if (t.n === 'star') return { fn: P => ({ fn: x => { const ps = universe(model).filter(y => partOf(y, x) && P.fn(y) === true); return ps.length > 0 && sumOf(...ps) === sumOf(x); } }) };
         throw new EvalError(`'${t.n}' has no value in the model (and is not a free variable with an assignment)`);
       }
       case 'num': case 'bool': return t.n;
@@ -588,16 +660,17 @@ const Logic = (() => {
         return f.fn(ev(t.a));
       }
       case 'q': {
-        if (!model.domain.length) throw new EvalError('The model has an empty domain (add  D = {a, b, …})');
+        const sort = sortFor(t, model), domain = sort ? sort.members : model.domain;
+        if (!domain.length) throw new EvalError(sort ? `The model has no ${sort.name}s (add  ${sort.key} = {…})` : 'The model has an empty domain (add  D = {a, b, …})');
         const sat = d => bool(ev(t.b, new Map(env).set(t.v, d)), `${t.q}${t.v}`);
-        if (t.q === '∀') return model.domain.every(sat);
-        if (t.q === '∃') return model.domain.some(sat);
+        if (t.q === '∀') return domain.every(sat);
+        if (t.q === '∃') return domain.some(sat);
         if (t.q === 'σ') {
-          const xs = model.domain.filter(sat);
+          const xs = domain.filter(sat);
           if (!xs.length) throw new EvalError(`Presupposition failure: σ${t.v} — nothing satisfies the description`);
           return sumOf(...xs);
         }
-        const xs = model.domain.filter(sat);
+        const xs = domain.filter(sat);
         if (xs.length !== 1) throw new EvalError(`Presupposition failure: ι${t.v} needs exactly one satisfier, found ${xs.length}${xs.length ? ' (' + xs.join(', ') + ')' : ''}`);
         return xs[0];
       }
@@ -631,11 +704,11 @@ const Logic = (() => {
     if (typeof v === 'number') return String(Math.round(v * 1e6) / 1e6);
     if (typeof v === 'string') return v;
     if (!isFn(v)) return String(v);
-    if (depth > 3 || !model || !model.domain.length) return '[function]';
+    if (depth > 3 || !model || !universe(model).length) return '[function]';
     const tuples = charTuples(v, model, 4);
     if (tuples) return '{' + tuples.map(t => (t.length === 1 ? t[0] : '⟨' + t.join(',') + '⟩')).join(', ') + '}';
     try {
-      const pairs = model.domain.map(d => `${d}→${showVal(v.fn(d), model, depth + 1)}`);
+      const pairs = universe(model).map(d => `${d}→${showVal(v.fn(d), model, depth + 1)}`);
       return '[' + pairs.join(', ') + ']';
     } catch { return '[function]'; }
   }
@@ -643,7 +716,7 @@ const Logic = (() => {
     const out = [];
     function rec(f, prefix) {
       if (prefix.length > maxDepth) throw 0;
-      for (const d of model.domain) {
+      for (const d of universe(model)) {
         const r = f.fn(d);
         if (typeof r === 'boolean') { if (r) out.push([...prefix, d]); }
         else if (isFn(r)) rec(r, [...prefix, d]);
@@ -654,7 +727,7 @@ const Logic = (() => {
   }
 
   return {
-    ParseError, EvalError, TV, B, F, parseType, unify, resolve, freshen, hasVars, typeStr, typeEq, prune,
+    ParseError, EvalError, TV, B, F, readSorts, sortKey, SHAPES, parseType, unify, resolve, freshen, hasVars, typeStr, typeEq, prune,
     parseTerm, show, esc, fmtId, freeVars, subst, instantiate, findRedex, contract, reductionSteps, normalize,
     infer, parseModel, evaluate, showVal, splitTop, isFn, sumOf, partOf, partsOf, allSums,
   };

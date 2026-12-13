@@ -9,10 +9,42 @@
   const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode etc. */ } },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
   };
   const T = Tree;
   const COLORS = ['red', 'orange', 'green', 'blue', 'purple', 'gray'];
+
+  // Line icons for the editor controls. Keep the text labels available on compact layouts.
+  const icon = path => `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+  const glyphs = {
+    '#findTree': 'M17 17l5 5M19 10.5A8.5 8.5 0 1 1 2 10.5a8.5 8.5 0 0 1 17 0',
+    '#commands': 'M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3H9',
+    '#btnPanels': 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M10 4v16',
+    '#btnInspector': 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M14 4v16',
+    '[data-dmode=rearrange]': 'M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3',
+    '[data-dmode=transform]': 'M4 6h3c5 0 5 12 10 12h4m-3-3 3 3-3 3M4 18h3q2 0 3-3M14 9q1-3 3-3h4m-3-3 3 3-3 3',
+    '#btnDisplay': 'M3 7h4m5 0h9M3 17h9m5 0h4M7 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+    '#btnMore': 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2.3Q12 12.5 12 14m0 3v.1',
+    '#btnExport': 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+    '#btnFeatures': 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 17.5h7M17.5 14v7',
+    '#btnFile': 'M5 3h9l5 5v13H5zM14 3v6h5',
+    '#zFit': 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+    '#startTop': 'M12 4v16M4 12h16',
+    '#startExample': 'M3 4h18v16H3zM3 9h18M8 9v11',
+    '#notationTitle': 'M8 4H4v16h4m8 0h4V4h-4',
+    '#copyBrackets': 'M9 9h11v12H9zM15 6V3H4v12h2',
+    '#shortcuts': 'M2 5h20v14H2zM6 9h.2m3.8 0h.2m3.8 0h.2M18 9h.2M6 12h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M8 15h8',
+    '#lexGroup summary': 'M5 20V5q0-2 2-2h12v15H7a2 2 0 0 0 0 4h12M9 8h6m-6 4h4',
+    '#sentenceTitle': 'M3 6h18M3 12h13M3 18h16',
+    '#examplesTitle': 'M3 4h18v6H3zM3 14h8v6H3zM15 14h6v6h-6z',
+    '[data-close-panel]': 'M6 6l12 12M6 18 18 6',
+  };
+  for (const [sel, path] of Object.entries(glyphs)) {
+    $$(sel).forEach(b => {
+      if (b.matches('button') && b.textContent.trim()) b.setAttribute('aria-label', b.textContent.trim());
+      b.insertAdjacentHTML('afterbegin', icon(path));
+    });
+  }
 
   /* ═════════════ State ═════════════ */
   const S = {
@@ -41,8 +73,6 @@
     b.toggle('f-avm', !!f.avm); b.toggle('f-hpsg', isHpsg()); b.toggle('f-sem', !!f.sem); b.toggle('f-gram', !!f.gram); b.toggle('f-tx', !!f.tx); b.toggle('f-deriv', !!f.deriv);
     b.toggle('f-adv', !!(f.sem || f.gram || f.tx || f.avm));
     $$('[data-feature]').forEach(el => { el.checked = !!f[el.dataset.feature]; });
-    const cur = $('.tabs button.on');
-    if (cur && getComputedStyle(cur).display === 'none') switchTab('build');
     store.set('arbor.features', JSON.stringify(f));
   }
   // the HPSG tools appear only when working in an HPSG theory (AVMs alone are theory-neutral)
@@ -55,12 +85,13 @@
   }
   $$('[data-feature]').forEach(el => el.addEventListener('change', () => {
     S.features[el.dataset.feature] = el.checked; applyFeatures(); fillPalette(); render();
-    if (el.checked && el.dataset.feature === 'sem' && !(S.C && S.C.comp.rules.length)) toast('This theory has no composition rules. Pick “Heim & Kratzer” under Theory for a ready-made semantics.', 5000);
-    if (el.checked && el.dataset.feature === 'gram' && !(S.C && S.C.gram.rules.length)) toast('This theory has no grammar yet — write rules on the Theory tab, or pick a preset under Theory.', 5000);
+    if (S.centerView === 'theory') WS.repaint();
+    if (el.checked && el.dataset.feature === 'sem' && !(S.C && S.C.comp.rules.length)) toast('This theory has no composition rules. Pick “Heim & Kratzer” in the mode menu (top left) for a ready-made semantics.', 5000);
+    if (el.checked && el.dataset.feature === 'gram' && !(S.C && S.C.gram.rules.length)) toast('This theory has no grammar yet — write rules in the Theory view, or pick another mode (top left).', 5000);
   }));
 
   /* ═════════════ Theory ═════════════ */
-  function myTheories() { try { return JSON.parse(store.get('arbor.theories') || '[]'); } catch { return []; } }
+  function myTheories() { try { const list = JSON.parse(store.get('arbor.theories') || '[]'); return Array.isArray(list) ? list.filter(t => t && typeof t === 'object' && !Array.isArray(t)) : []; } catch { return []; } }
   function fillTheorySelect() {
     const sel = $('#theorySel');
     const mine = myTheories();
@@ -70,10 +101,12 @@
     sel.value = S.presetId;
     $('#theoryDesc').textContent = S.theory.description || '';
     const ms = $('#modeSel'); ms.innerHTML = sel.innerHTML; ms.value = S.presetId;
+    ms.parentNode.title = (S.theory.description ? S.theory.description + '\n\n' : '') + 'Mode — switch theory / template (everything stays editable)';
     if (S.presetId === 'custom' || !ms.value) { const o = ms.querySelector('option[value="custom"]') || ms.appendChild(document.createElement('option')); o.value = 'custom'; o.textContent = S.theory.name || 'Custom'; ms.value = 'custom'; }
     if (typeof sizeModeSel === 'function') requestAnimationFrame(sizeModeSel);
   }
   function normalizeTheory(th) {
+    validateTheory(th);
     const base = deep(Theories.byId('blank'));
     const t = { ...base, ...th };
     t.display = { bars: 'bar', labelColors: true, italicWords: true, showAvm: true, tabSide: 'right', arrowStyle: 'square', ...base.display, ...(th.display || {}) };
@@ -84,17 +117,34 @@
     if (t.leaveLabel === undefined) t.leaveLabel = '∅';
     return t;
   }
+  function validateTheory(th) {
+    const object = x => x && typeof x === 'object' && !Array.isArray(x);
+    if (!object(th)) throw new Error('A theory must be an object.');
+    const fields = Object.assign({}, ...Theories.presets);
+    for (const [key, sample] of Object.entries(fields)) {
+      if (th[key] == null) continue;
+      const good = Array.isArray(sample) ? Array.isArray(th[key]) : typeof sample === 'object' ? object(th[key]) : typeof th[key] === typeof sample;
+      if (!good) throw new Error('Invalid theory field: ' + key);
+    }
+    if (th.models != null && (!Array.isArray(th.models) || th.models.some(m => !object(m) || typeof m.name !== 'string' || typeof m.text !== 'string'))) throw new Error('Models need a name and text definition.');
+    if (th.cmpFormulas != null && (!Array.isArray(th.cmpFormulas) || th.cmpFormulas.some(f => typeof f !== 'string'))) throw new Error('Comparison formulas must be text.');
+    if (th.examples?.some(e => !object(e) || typeof e.name !== 'string' || typeof e.tree !== 'string')) throw new Error('Examples need a name and bracket notation.');
+  }
   function setTheory(th, presetId, { loadExample: loadEx = true } = {}) {
-    S.theory = normalizeTheory(deep(th));
+    const nextTheory = normalizeTheory(deep(th));
+    resetEditors();
+    S.theory = nextTheory;
     S.presetId = presetId;
     stopPlay(); S.deriv = { steps: [], cur: -1, rec: false };
     $('#lessonCard').hidden = true;
-    setFeatures(th.features);
+    // a mode switches on exactly what it needs (features no longer pile up from mode to mode)
+    setFeatures(th.features || Theories.byId(presetId) ? { sem: false, gram: false, tx: false, avm: false, deriv: false, ...th.features } : th.features);
     recompile();
     fillTheorySelect();
     fillTheoryForm();
     if (loadEx && S.theory.examples.length) loadExample(S.theory.examples[0]);
     else render({ fit: true });
+    if (S.centerView && S.centerView !== 'tree') setView(S.centerView);
   }
   function recompile() {
     S.C = Sem.compile(S.theory);
@@ -102,25 +152,14 @@
     S.C.errors.push(...S.tpl.errors.map(e => ({ section: 'Templates', ...e })));
     const G = isHpsg() ? hpGrammar() : null; if (G) S.C.errors.push(...G.errors);
     document.body.classList.toggle('f-hpsg', isHpsg());
-    { const cur = document.querySelector('.tabs button.on'); if (cur && getComputedStyle(cur).display === 'none') switchTab('build'); }
     const errs = S.C.errors.filter(e => (S.features.sem || !['Composition', 'Variable types', 'Model'].includes(e.section)) && (S.features.tx || e.section !== 'Transformations'));
     $('#thErrors').innerHTML = errs.length
       ? `<div class="errbox">${errs.slice(0, 12).map(e => `<div><b>${esc(e.section)}</b>${e.line ? ` line ${e.line}` : ''}: ${esc(e.msg)}</div>`).join('')}${errs.length > 12 ? `<div>…and ${errs.length - 12} more</div>` : ''}</div>`
       : '';
     fillPalette(); fillExamples(); fillDatalist();
-    if (modelEd) modelEd.refresh();
     if (Array.isArray(S.theory.models) && S.theory.models[S.theory.activeModel || 0]) S.theory.models[S.theory.activeModel || 0].text = S.theory.model || '';
     if (typeof WS !== 'undefined' && WS && S.centerView === 'theory') WS.refresh();
-    if (typeof MW !== 'undefined' && MW && S.centerView === 'model') MW.refresh();
-  }
-  let modelEd = null;
-  function mountModelEditor() {
-    modelEd = ModelEditor.mount($('#modelEd'), {
-      getText: () => S.theory.model || '',
-      setText: t => { S.theory.model = t; const ta = $('[data-th=model]'); if (ta) ta.value = t; onTheoryEdit(); },
-      consts: () => (S.C ? S.C.consts : new Map()),
-      typeStr: t => Logic.typeStr(t, disp().typeStyle),
-    });
+    if (typeof MW !== 'undefined' && MW && S.centerView === 'model') { MW.refresh(); runCalc(); }
   }
   function fillTheoryForm() {
     const th = S.theory;
@@ -140,7 +179,7 @@
       else if (el.type === 'checkbox') el.checked = !!d[k];
       else el.value = d[k] ?? '';
     });
-    $$('[data-dmode]').forEach(b => b.classList.toggle('on', dragKind() === b.dataset.dmode));
+    $$('[data-dmode]').forEach(b => { const on = dragKind() === b.dataset.dmode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     if (typeof syncAvmView === 'function') syncAvmView();
     $('#leaveWrap').hidden = dragKind() !== 'transform';
     $('#leaveSel').value = leaveKind();
@@ -661,13 +700,19 @@
     const prev = S.layout;
     const L = layout(S.doc);
     S.layout = L;
+    const wasEmpty = !$('#emptyHint').hidden;
     $('#emptyHint').hidden = S.doc.roots.length > 0;
-    if (o.fit) fit(L, false);
+    if (wasEmpty !== !$('#emptyHint').hidden) {
+      syncPanels();
+      if (wasEmpty) o.fit = true;
+    }
+    $('#copyBrackets').disabled = !S.doc.roots.length;
+    if (!o.keepText) syncBracket();
+    if (o.fit || !L.recs.size) fit(L, false);
     if (o.animate && prev) animate(prev, L, o.dur || 600 / speed(), o.done);
     else { cancelAnimationFrame(animRaf); S.animating = false; draw(L); o.done && o.done(); }
-    if (!o.keepText) syncBracket();
     renderInspector(); renderTimeline(); refreshRules(); renderNodebar(); renderStatus(); updateBracketHL();
-    $('#btnUndo').disabled = !S.undo.length; $('#btnRedo').disabled = !S.redo.length;
+    syncHistory();
     autosave();
   }
   function redraw() { if (S.layout) draw(S.layout); renderInspector(); refreshRules(); renderNodebar(); renderStatus(); if (typeof updateBracketHL === 'function') updateBracketHL(); }
@@ -683,10 +728,10 @@
       const chain = []; let h = T.find(S.doc, id);
       while (h) { chain.unshift(h.node); h = h.parent ? T.find(S.doc, h.parent.id) : null; }
       pathEl.innerHTML = chain.map(n => `<button class="sb-crumb${n.id === id ? ' cur' : ''}" data-crumb="${n.id}">${esc(n.label || '·')}</button>`).join('<span class="sb-sep">›</span>') + (S.sel.length > 1 ? `<span class="sb-k">+${S.sel.length - 1} more</span>` : '');
-    } else pathEl.innerHTML = '<span class="sb-k">nothing selected</span>';
+    } else pathEl.innerHTML = '<span class="sb-k">Select a node to edit</span>';
     let count = 0; T.walkDoc(S.doc, () => count++);
     const issues = S.issues ? S.issues.size : 0;
-    info.innerHTML = `${S.doc.roots.length > 1 ? `${S.doc.roots.length} trees · ` : ''}${count} node${count === 1 ? '' : 's'}${issues ? ` · <button class="sb-issue" data-issue="1">${issues} issue${issues > 1 ? 's' : ''}</button>` : ''} · drag ${dragKind() === 'rearrange' ? 'rearranges' : 'transforms'}`;
+    info.innerHTML = `${S.doc.roots.length > 1 ? `${S.doc.roots.length} trees · ` : ''}${count} node${count === 1 ? '' : 's'}${issues ? ` · <button class="sb-issue" data-issue="1">${issues} issue${issues > 1 ? 's' : ''}</button>` : ''}`;
   }
   $('#statusbar').addEventListener('click', e => {
     const c = e.target.closest('[data-crumb]'); if (c) { select(c.dataset.crumb); return; }
@@ -696,6 +741,7 @@
   function fit(L = S.layout, redrawNow = true) {
     if (!L || !L.recs.size) { S.view = { x: 40, y: 40, k: 1 }; applyView(); return; }
     const W = wrap.clientWidth, H = wrap.clientHeight;
+    if (!W || !H) { S.fitOnReturn = true; return; }
     const bw = L.bbox.x1 - L.bbox.x0, bh = L.bbox.y1 - L.bbox.y0;
     const k = clamp(Math.min((W - 60) / Math.max(bw, 1), (H - 90) / Math.max(bh, 1)), 0.2, 1.5);
     S.view = { k, x: (W - bw * k) / 2 - L.bbox.x0 * k, y: Math.max(30, (H - bh * k) / 2) - L.bbox.y0 * k };
@@ -713,6 +759,7 @@
   }
   function toScreen(x, y) { return { x: S.view.x + x * S.view.k, y: S.view.y + y * S.view.k }; }
   wrap.addEventListener('wheel', e => {
+    if (e.target.closest('#suggest, .start-card, #nodebar')) return;
     e.preventDefault();
     const b = wrap.getBoundingClientRect();
     if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - b.left, e.clientY - b.top);
@@ -721,7 +768,14 @@
   $('#zIn').onclick = () => zoomAt(1.2, wrap.clientWidth / 2, wrap.clientHeight / 2);
   $('#zOut').onclick = () => zoomAt(1 / 1.2, wrap.clientWidth / 2, wrap.clientHeight / 2);
   $('#zFit').onclick = () => fit();
-  new ResizeObserver(debounce(() => { if (S.layout) applyView(); }, 100)).observe(wrap);
+  let canvasWidth = 0;
+  new ResizeObserver(debounce(() => {
+    if (!wrap.clientWidth || !S.layout) return;
+    const resized = canvasWidth && canvasWidth !== wrap.clientWidth;
+    canvasWidth = wrap.clientWidth;
+    if (resized) { autoRows(); fit(); }
+    else applyView();
+  }, 100)).observe(wrap);
 
   /* ═════════════ Commit / undo ═════════════ */
   function snapshot() { return JSON.stringify(S.doc); }
@@ -831,7 +885,7 @@
     if (a.y < m) dy = m - a.y; else if (b.y > H - m) dy = H - m - b.y;
     if (dx || dy) { S.view.x += dx; S.view.y += dy; applyView(); }
   }
-  // which side Tab adds a daughter on (Build → Options)
+  // which side Tab adds a daughter on (Options menu)
   const tabAt = () => (disp().tabSide === 'left' ? 0 : undefined);
   const arrOf = h => (h.parent ? h.parent.ch : S.doc.roots);
   function addChild(id, label = '', at) {
@@ -1168,11 +1222,13 @@
     if (!editing || !S.layout) return;
     const r = S.layout.recs.get(editing.id); if (!r) return;
     const k = S.view.k;
-    const w = Math.max(100, r.w * k + 40);
+    const w = Math.min(wrap.clientWidth - 12, Math.max(100, r.w * k + 40));
     ed.style.width = w + 'px';
-    ed.style.left = (S.view.x + r.x * k - w / 2) + 'px';
+    ed.style.height = Math.max(32, Math.ceil(25 * k) + 4) + 'px';
+    ed.style.fontSize = Math.max(16, Math.min(28, 17 * k)) + 'px';
+    ed.style.left = clamp(S.view.x + r.x * k - w / 2, 6, wrap.clientWidth - w - 6) + 'px';
     ed.style.top = (S.view.y + r.y * k - 3) + 'px';
-    if (!sg.hidden) { sg.style.left = ed.style.left; sg.style.top = (parseFloat(ed.style.top) + ed.offsetHeight + 4) + 'px'; }
+    if (!sg.hidden) placeSuggestions();
   }
   function startEdit(id, o = {}) {
     const h = T.find(S.doc, id); if (!h) return;
@@ -1181,6 +1237,7 @@
     editing = { id, isNew: !!o.isNew, keepEmpty: !!o.keepEmpty, hole: !!o.hole };
     ed.hidden = false; hideNodebar();
     ed.value = o.initial !== undefined ? o.initial : h.node.label;
+    ensureVisible(id);
     positionEditor();
     ed.focus();
     if (o.initial === undefined) ed.select(); else ed.setSelectionRange(ed.value.length, ed.value.length);
@@ -1227,8 +1284,17 @@
     const v = ed.value.trim();
     sg.innerHTML = `<div class="sg-head xhint">↓↑ choose · Enter insert · Enter alone = just the label</div>` + sug.items.map((t, i) => `<div class="sg${i === sug.hi ? ' hi' : ''}" data-i="${i}"><b>${esc(t.name)}</b>${templateMini(t, v)}</div>`).join('');
     sg.hidden = false;
+    placeSuggestions();
     const hiEl = sg.querySelector('.sg.hi'); if (hiEl) hiEl.scrollIntoView({ block: 'nearest' });
-    sg.style.left = ed.style.left; sg.style.top = (parseFloat(ed.style.top) + ed.offsetHeight + 4) + 'px';
+  }
+  function placeSuggestions() {
+    const above = ed.offsetTop - 12;
+    const bottom = ed.offsetTop + ed.offsetHeight + 4;
+    const below = wrap.clientHeight - bottom - 8;
+    const flip = below < 180 && above > below;
+    sg.style.maxHeight = Math.max(0, Math.min(310, flip ? above : below)) + 'px';
+    sg.style.left = clamp(ed.offsetLeft, 8, wrap.clientWidth - sg.offsetWidth - 8) + 'px';
+    sg.style.top = (flip ? ed.offsetTop - sg.offsetHeight - 4 : bottom) + 'px';
   }
   function hideSuggest() { sg.hidden = true; sug = { items: [], hi: -1 }; }
   sg.addEventListener('pointerdown', e => { e.preventDefault(); const it = e.target.closest('.sg'); if (it) applyTemplate(sug.items[+it.dataset.i]); });
@@ -1578,20 +1644,32 @@
   function cancelDrag() { drag = null; $('#ghost').hidden = true; $('#gDrop').innerHTML = ''; }
 
   function chipPointer(el, make, label, onClick) {
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    const activate = () => { closeDrawer(); onClick(); };
+    el.addEventListener('click', e => { if (!e.detail) activate(); });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); activate(); }
+    });
     el.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
       e.preventDefault();
+      if (editing) { if (editing.hole) endSnippet(); else finishEdit(true); hideSuggest(); }
       const sx = e.clientX, sy = e.clientY; let started = false;
       const mv = ev => {
-        if (!started && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 4) { started = true; startDrag({ kind: 'new', make }, label, ev); }
+        if (ev.pointerType === 'touch' && panels.drawer && Math.abs(ev.clientY - sy) > Math.abs(ev.clientX - sx)) return;
+        if (!started && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 4) { started = true; closeDrawer(); startDrag({ kind: 'new', make }, label, ev); }
         if (started) updateDrag(ev);
       };
       const up = ev => {
         document.removeEventListener('pointermove', mv); document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        if (ev.type === 'pointercancel') { if (started) cancelDrag(); return; }
         if (started) { if (drag) endDrag(ev); return; }
-        onClick();
+        activate();
       };
       document.addEventListener('pointermove', mv); document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', up);
     });
   }
 
@@ -1650,7 +1728,8 @@
     const a = toScreen(x0, y0), b = toScreen(x1, y1);
     const bw = bar.offsetWidth, bh = bar.offsetHeight, W = wrap.clientWidth, H = wrap.clientHeight;
     let left = clamp((a.x + b.x) / 2 - bw / 2, 6, W - bw - 6), top = b.y + 8;
-    if (top + bh > H - 6) top = a.y - bh - 8;
+    const above = a.y - bh - 8;
+    if ((S.sel.some(id => T.find(S.doc, id)?.node.ch.length) && above >= 6) || top + bh > H - 6) top = above;
     bar.style.left = left + 'px'; bar.style.top = clamp(top, 6, H - bh - 6) + 'px';
   }
   bar.addEventListener('pointerdown', e => e.stopPropagation());
@@ -1826,7 +1905,7 @@
     const tag = (e.target.tagName || '').toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key;
-    if (mod && k.toLowerCase() === 'k') { e.preventDefault(); if ($('#palette').hidden) openPalette(); else closePalette(null); return; }
+    if (mod && k.toLowerCase() === 'k' && $('#modal').hidden) { e.preventDefault(); closeDrawer(); if ($('#palette').hidden) openPalette(); else closePalette(null); return; }
     if (!$('#palette').hidden) return;
     // context menu: arrow keys move through items, Enter/Space activate
     if (!menu.hidden) {
@@ -1836,9 +1915,24 @@
       if (k === 'Escape' || k === 'Tab') { e.preventDefault(); closeMenu(); wrap.focus({ preventScroll: true }); return; }
       return;
     }
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    if (mod && k.toLowerCase() === 's' && $('#modal').hidden) {
+      e.preventDefault(); flushBracket(); if (editing) finishEdit(true); saveFile(); return;
+    }
+    if (S.centerView && S.centerView !== 'tree' && $('#modal').hidden) {
+      if (S.centerView === 'theory' && mod && k.toLowerCase() === 'f' ) {
+        e.preventDefault(); WS.focusSearch(); return;
+      }
+      const field = e.target.matches('input,textarea,select,[contenteditable]');
+      if (!field && k === '?') { closeDrawer(); openHelp(); return; }
+      if (mod && ['z','y'].includes(k.toLowerCase()) && (!field || e.target.matches('[data-th], #th-name'))) {
+        e.preventDefault(); thUndo(k.toLowerCase() === 'y' || e.shiftKey);
+      }
+      return;
+    }
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable || panels.drawer) return;
     if (!$('#modal').hidden) { if (k === 'Escape') closeModal(); return; }
-    if (tag === 'button' && (k === 'Enter' || k === ' ') && !e.target.closest('#canvasWrap')) return;
+    if ((tag === 'button' || tag === 'summary' || e.target.matches('[role=button]')) && (k === 'Enter' || k === ' ')) return;
+    if (k === 'Tab' && !e.target.closest('#canvasWrap') && tag !== 'body') return;
     const id = primary();
     if (S.pick) {
       if (k === 'Escape') { e.preventDefault(); cancelPick(); return; }
@@ -1848,12 +1942,10 @@
     }
     if (k === 'ContextMenu' || (e.shiftKey && k === 'F10')) { e.preventDefault(); openMenuForSelection(); return; }
     if (k === ' ' && !mod) { e.preventDefault(); S.spaceDown = true; wrap.classList.add('spacepan'); return; }
-    if (S.centerView && S.centerView !== 'tree') { if (mod && (k.toLowerCase() === 'z' || k.toLowerCase() === 'y')) { e.preventDefault(); thUndo(k.toLowerCase() === 'y' || e.shiftKey); } return; }
     if (mod && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
     if (mod && k.toLowerCase() === 'm') { e.preventDefault(); merge(); return; }
     if (mod && k.toLowerCase() === 'g') { e.preventDefault(); if (S.sel.length) groupAndEdit(''); return; }
-    if (mod && k.toLowerCase() === 's') { e.preventDefault(); saveFile(); return; }
     if (mod && k.toLowerCase() === 'a') { e.preventDefault(); const all = []; T.walkDoc(S.doc, n => all.push(n.id)); select(all); return; }
     if (mod && (k === '=' || k === '+')) { e.preventDefault(); zoomAt(1.2, wrap.clientWidth / 2, wrap.clientHeight / 2); return; }
     if (mod && k === '-') { e.preventDefault(); zoomAt(1 / 1.2, wrap.clientWidth / 2, wrap.clientHeight / 2); return; }
@@ -1885,7 +1977,7 @@
     }
     if (k === '?' && !id) { openHelp(); return; }
     if (k === 'Escape') { S.sel = []; S.selArrow = null; redraw(); return; }
-    if ((k === 'f' || k === 'F') && !id) { fit(); return; }
+    if ((k === 'f' || k === 'F') && !id && S.doc.roots.length) { fit(); return; }
     if (!id) {
       if (k === 'Enter') { e.preventDefault(); newAndEdit(() => addRoot()); return; }
       if (k.length === 1 && !S.doc.roots.length && !e.altKey) { e.preventDefault(); const nid = addRoot(); startEdit(nid, { isNew: true, initial: k }); return; }
@@ -1927,12 +2019,12 @@
   // keep keyboard focus on the canvas after clicking toolbar buttons
   document.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.closest('#modal, #palette, #ctxmenu, .menu, #inspector, .tab, .start-card, #lessonCard')) return;
+    if (document.body.classList.contains('view-ws') || !e.detail || b.closest('#modal, #palette, #ctxmenu, .menu-wrap, #inspector, .tab, .start-card, #lessonCard')) return;
     setTimeout(() => { if (!editing && document.activeElement === b) wrap.focus({ preventScroll: true }); }, 0);
   });
   document.addEventListener('paste', e => {
     const tag = (e.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea') return;
+    if (tag === 'input' || tag === 'textarea' || !$('#modal').hidden || panels.drawer || document.body.classList.contains('view-ws')) return;
     const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
     if (!text.trim() && !S.clip) return;
     e.preventDefault();
@@ -2021,7 +2113,7 @@
     }
     const id = ids[0];
     const h = id && T.find(S.doc, id);
-    if (!h) { box.innerHTML = hintsOn() ? guideHtml() : guideRootsOnly(); return; }
+    if (!h) { box.innerHTML = guideHtml(); return; }
     const n = h.node;
     const inf = infoOf(id);
     let semHtml = '';
@@ -2046,30 +2138,36 @@
         </div>`;
       } else if (inf.idx != null) semHtml = `<h2>Semantics</h2><div class="card"><span class="rulebadge">Index ${esc(inf.idx)}</span><p class="why">${esc(inf.why)}</p></div>`;
       else if (inf.vac) semHtml = `<h2>Semantics</h2><div class="card"><span class="rulebadge">${esc(inf.rule || 'Vacuous')}</span><p class="why">${esc(inf.why || '')}</p></div>`;
-      else semHtml = `<h2>Semantics</h2><div class="card bad"><b>${inf.typeClash ? 'Type mismatch' : 'No denotation'}</b><p class="why" style="color:inherit">${esc(inf.err || inf.why || '')}</p>${inf.typeClash ? '<p class="why xhint">Try a different structure (e.g. move a quantifier with QR), or add a composition rule on the Theory tab.</p>' : ''}</div>`;
+      else semHtml = `<h2>Semantics</h2><div class="card bad"><b>${inf.typeClash ? 'Type mismatch' : 'No denotation'}</b><p class="why" style="color:inherit">${esc(inf.err || inf.why || '')}</p>${inf.typeClash ? '<p class="why xhint">Try a different structure (e.g. move a quantifier with QR), or add a composition rule on the Theory view.</p>' : ''}</div>`;
     }
     const issue = S.issues.get(id);
     const ante = n.ante && T.find(S.doc, n.ante);
-    box.innerHTML = `<h2>Node</h2>
-      <input class="insp-label" id="iLabel" value="${esc(n.label)}" list="labelList" spellcheck="false" placeholder="(no label)" title="Use _ for subscripts (DP_i) and ^ for superscripts; ' for bar levels">
-      <label class="field">Note / gloss <input id="iNote" value="${esc(n.note || '')}" placeholder="shown under the label, e.g. ‘cat’, Agent" spellcheck="false"></label>
+    const extra = (S.features.avm && disp().showAvm !== false) || !!semHtml;
+    const annOpen = !extra || !!(n.note || n.f || n.elabel || n.silent || n.dash || n.color || n.shape) || store.get('arbor.annOpen') === '1';
+    box.innerHTML = `<h2>Node <button class="linkbtn" data-outline>Outline</button></h2>
+      <input class="insp-label" aria-label="Selected node label" id="iLabel" value="${esc(n.label)}" list="labelList" spellcheck="false" placeholder="(no label)" title="Use _ for subscripts (DP_i) and ^ for superscripts; ' for bar levels">
+      ${issue ? `<div class="card bad small">⚠ ${esc(issue)}</div>` : ''}
+      ${ante ? `<p class="small muted">Trace/copy of <a href="#" data-act="ante">${esc(ante.node.label)}</a></p>` : ''}
+      <div class="need-avm"><h2>Feature structure <button class="linkbtn" data-act="avmBig" title="Open a large editor">⤢ large</button><button class="linkbtn" data-act="avmTex" title="This feature structure as LaTeX (avm.sty)">LaTeX</button>${defaultAvmFor(n.label) ? `<button class="linkbtn" data-act="avmDefault" title="${esc(defaultAvmFor(n.label))}">${n.avm ? 'reset to' : 'use'} default for ${esc(n.label)}</button>` : ''}</h2>
+        <div class="avm-ed" id="avmEd"></div>
+        <textarea class="avm-text" id="avmText" spellcheck="false" placeholder="[phrase HEAD #1 verb, SUBJ <#2 NP>, COMPS < >]">${esc(n.avm || '')}</textarea>
+        <div class="err small" id="avmErr"></div></div>
+      ${semHtml}
+      <details class="insp-ann" id="iAnn"${annOpen ? ' open' : ''}><summary>Annotations &amp; style</summary>
+      <label class="field">Note / gloss <input id="iNote" value="${esc(n.note || '')}" placeholder="Shown below the label" spellcheck="false"></label>
       <label class="field">Features <input id="iFeat" value="${esc(n.f || '')}" placeholder="e.g. +wh, uφ, EPP" spellcheck="false"></label>
+      ${h.parent ? `<label class="field">Branch label <input id="iElabel" value="${esc(n.elabel || '')}" placeholder="e.g. H, C, S, A" spellcheck="false"></label>` : ''}
       <div class="inline-checks">
         ${n.ch.length ? `<label class="check"><input type="checkbox" id="iRoof" ${n.roof ? 'checked' : ''}> △ Triangle</label>` : ''}
         <label class="check"><input type="checkbox" id="iSilent" ${n.silent ? 'checked' : ''}> Unpronounced</label>
         ${h.parent ? `<label class="check"><input type="checkbox" id="iDash" ${n.dash ? 'checked' : ''}> Dashed branch</label>` : ''}
       </div>
       ${swatchRow(n)}
-      ${h.parent ? `<label class="field">Branch label <input id="iElabel" value="${esc(n.elabel || '')}" placeholder="e.g. H, C, S, A" spellcheck="false"></label>` : ''}
-      <div class="need-avm"><h2>Feature structure <button class="linkbtn" data-act="avmBig" title="Open a large editor">⤢ large</button><button class="linkbtn" data-act="avmTex" title="This feature structure as LaTeX (avm.sty)">LaTeX</button>${defaultAvmFor(n.label) ? `<button class="linkbtn" data-act="avmDefault" title="${esc(defaultAvmFor(n.label))}">${n.avm ? 'reset to' : 'use'} default for ${esc(n.label)}</button>` : ''}</h2>
-        <div class="avm-ed" id="avmEd"></div>
-        <textarea class="avm-text" id="avmText" spellcheck="false" placeholder="[phrase HEAD #1 verb, SUBJ <#2 NP>, COMPS < >]">${esc(n.avm || '')}</textarea>
-        <div class="err small" id="avmErr"></div></div>
-      ${issue ? `<div class="card bad small">⚠ ${esc(issue)}</div>` : ''}
-      ${ante ? `<p class="small muted">Trace/copy of <a href="#" data-act="ante">${esc(ante.node.label)}</a></p>` : ''}
-      <div class="card actions" style="margin-top:6px"><button data-act="arrow">↷ Arrow from here</button><button data-act="coindexWith">ᵢ Coindex with…</button></div>
-      ${semHtml}
-      <details style="margin-top:10px"><summary class="small muted">Bracket notation of this subtree</summary><pre class="out" style="max-height:120px">${esc(T.toBracket({ roots: [n] }))}</pre></details>`;
+      </details>
+      <div class="card actions" style="margin-top:8px"><button data-act="arrow">Draw arrow</button><button data-act="coindexWith">Coindex with…</button></div>
+      <details style="margin-top:10px"><summary class="small muted">Subtree notation</summary><pre class="out" style="max-height:120px">${esc(T.toBracket({ roots: [n] }))}</pre></details>`;
+    $('[data-outline]').onclick = () => select([]);
+    $('#iAnn summary').addEventListener('click', () => store.set('arbor.annOpen', $('#iAnn').open ? '' : '1'));
     const bind = (sel, prop, desc) => $(sel).addEventListener('change', e => setProp([id], prop, e.target.value.trim() || undefined, desc));
     $('#iLabel').addEventListener('change', e => { const v = e.target.value; commit(`Relabel → ${v}`, () => { T.find(S.doc, id).node.label = v; }, { animate: false }); });
     bind('#iNote', 'note', 'Note'); bind('#iFeat', 'f', 'Features');
@@ -2082,7 +2180,7 @@
   function mountAvmEditor(edEl, textEl, errEl, id) {
     const get = () => (T.find(S.doc, id) || { node: {} }).node.avm || '';
     const set = text => { setProp([id], 'avm', text.trim() || undefined, 'Edit feature structure'); textEl.value = get(); };
-    AVM.mountEditor(edEl, { get, set, signature, autoFill: () => !!S.theory.avmAutoFill });
+    AVM.mountEditor(edEl, { get, set, signature, autoFill: () => !!S.theory.avmAutoFill, text: false });
     // tags are shared across the whole tree: say so when this node's tags also occur elsewhere
     const tagNote = () => {
       let note = errEl.nextElementSibling && errEl.nextElementSibling.classList.contains('tag-note') ? errEl.nextElementSibling : null;
@@ -2108,10 +2206,29 @@
     paint();
     const prevClose = modalClose; modalClose = () => { $('.modal-box').classList.remove('wide'); if (prevClose) prevClose(); };
   }
-  function guideRootsOnly() {
-    const g = guideHtml(); const i = g.indexOf('<div class="guide">');
-    return (i > 0 ? g.slice(0, i) : '') + '<p class="quiet">Nothing selected</p>';
+  const folded = new Set();
+  function outlineHtml() {
+    const entry = n => {
+      const label = esc(n.label || '·'), id = esc(n.id);
+      const branch = !!n.ch.length;
+      const toggle = branch ? `<button data-fold="${id}" aria-expanded="${!folded.has(n.id)}" aria-label="Toggle ${label}"></button>` : '';
+      return `<div class="outline-row">${toggle}<button data-locate="${id}" class="${branch ? 'branch' : 'word'}">${label}</button></div>` +
+        (branch && !folded.has(n.id) ? `<div class="outline-group">${n.ch.map(entry).join('')}</div>` : '');
+    };
+    return `<h2>Outline</h2><div class="outline">${S.doc.roots.map(entry).join('') || '<p class="muted">Add a node to start the outline.</p>'}</div>`;
   }
+  $('#inspector').addEventListener('click', e => {
+    const toggle = e.target.closest('[data-fold]');
+    if (toggle) {
+      const id = toggle.dataset.fold;
+      if (folded.has(id)) folded.delete(id); else folded.add(id);
+      renderInspector();
+      $('#inspector').querySelector(`[data-fold="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const row = e.target.closest('[data-locate]');
+    if (row) { closeDrawer(); select(row.dataset.locate); wrap.focus({ preventScroll: true }); }
+  });
   function guideHtml() {
     let roots = '';
     if (S.sem) {
@@ -2121,7 +2238,7 @@
         return `<div class="card"><div class="small muted">⟦${esc(T.yieldOf(r).join(' '))}⟧</div><div class="term">${showHtml(inf.red)}</div><div class="kv"><span>Type</span><span class="tybadge">${esc(inf.tyStr)}</span>${v && v.ok ? `<span>Model</span><span class="valline ${v.v === true ? 't1' : v.v === false ? 't0' : ''}">${esc(Logic.showVal(v.v, S.C.model))}</span>` : v && v.err ? `<span>Model</span><span class="small err">${esc(v.err)}</span>` : ''}</div></div>`;
       }).join('');
     }
-    return `${roots}<div class="guide"><h2>Getting the tree out of your head</h2>
+    return roots + outlineHtml() + (hintsOn() ? `<div class="guide"><h2>Getting the tree out of your head</h2>
       <ol>
         <li><b>Type it top-down:</b> click the canvas, type <b>S</b>, <kbd>Tab</kbd> for a daughter, <kbd>⇧Tab</kbd> to go back up and add a sister, <kbd>Enter</kbd> to finish.</li>
         <li><b>Use templates:</b> after typing a label like <b>VP</b>, press <kbd>↓</kbd> and pick a structure. <kbd>Tab</kbd> jumps from slot to slot; slots you skip disappear.</li>
@@ -2143,7 +2260,7 @@
         <tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd> / <kbd>M</kbd></td><td>group / Merge</td></tr>
         <tr><td><kbd>Del</kbd> · <kbd>⇧Del</kbd></td><td>delete node only (keep daughters) · delete with everything below</td></tr>
         <tr><td><kbd>Space</kbd>+drag, scroll</td><td>pan · <kbd>Ctrl</kbd>+scroll zoom</td></tr>
-      </tbody></table></div>`;
+      </tbody></table></div>` : '');
   }
   $('#inspector').addEventListener('click', e => {
     const c = e.target.closest('[data-cmd]'); if (c) { runCmd(c.dataset.cmd); return; }
@@ -2160,7 +2277,7 @@
       case 'arrow': startPick('arrow', id); break;
       case 'coindexWith': startPick('coindex', id); break;
       case 'stepper': if (inf) openStepper(inf, T.find(S.doc, id).node); break;
-      case 'calc': if (inf) { switchTab('model'); $('#calcIn').value = Logic.show(inf.term || inf.red); runCalc(); } break;
+      case 'calc': if (inf) { setView('model'); $('#calcIn').value = Logic.show(inf.term || inf.red); MW.calculator(); } break;
       case 'copyterm': if (inf) { try { navigator.clipboard.writeText(Logic.show(inf.red, showOpts())); toast('Copied'); } catch { toast('Clipboard unavailable'); } } break;
       case 'ante': { const h = T.find(S.doc, id); if (h && h.node.ante) select(h.node.ante); break; }
       case 'avmBig': openAvmModal(id); break;
@@ -2389,14 +2506,14 @@
     await wait(one ? 160 : 380);
   }
   async function composeAnim() {
-    if (!hasSem()) { toast('This theory has no composition rules (Theory tab).'); return; }
+    if (!hasSem()) { toast('This theory has no composition rules (Theory view).'); return; }
     if (S.reveal) { stopCompose(); return; }
     const order = S.sem.order.filter(id => T.find(S.doc, id));
     if (!order.length) return;
     const d = disp(); if (!d.showDen && !d.showTypes) { d.showDen = true; syncDisplayControls(); }
     const run = ++compRun;
     S.reveal = new Set();
-    $('#btnCompose').textContent = '■ Stop';
+    $('#btnCompose').textContent = '■ Stop'; $('#btnCompose').setAttribute('aria-label','Stop');
     S.layout = layout(S.doc); draw(S.layout);
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { order.forEach(id => S.reveal.add(id)); stopCompose(); return; }
     for (const id of order) { if (run !== compRun) return; await composeStep(id, run); }
@@ -2406,7 +2523,7 @@
     compRun++; clearTimeout(compTimer); cancelAnimationFrame(compRaf);
     const g = $('#gAnim'); if (g) g.innerHTML = '';
     $('#svg').classList.remove('composing');
-    S.reveal = null; S.pulse = null; $('#btnCompose').textContent = '▶ Compose'; $('#caption').hidden = true; render({ animate: false });
+    S.reveal = null; S.pulse = null; $('#btnCompose').textContent = '▶ Compose'; $('#btnCompose').setAttribute('aria-label','Compose'); $('#caption').hidden = true; render({ animate: false });
   }
   $('#btnCompose').onclick = composeAnim;
 
@@ -2437,7 +2554,14 @@
   }
   bin.addEventListener('click', caretSelect);
   bin.addEventListener('keyup', e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) caretSelect(); });
-  function autoRows() { bin.rows = Math.min(6, Math.max(1, Math.ceil(bin.value.length / Math.max(40, bin.clientWidth / 7.8)))); }
+  function autoRows() {
+    if (!bin.clientWidth) return;
+    const scroll = bin.scrollTop;
+    bin.rows = 1;
+    const extra = bin.scrollHeight - bin.clientHeight;
+    bin.rows = Math.min(6, 1 + Math.round(extra / parseFloat(getComputedStyle(bin).lineHeight)));
+    bin.scrollTop = scroll;
+  }
   const STYLE_PROPS = ['color', 'shape', 'dash', 'note', 'ante', 'arrow', 'avm', 'elabel', 'pos', 'fold'];
   function reuseIds(nd, od) {
     const go = (a, b) => { a.id = b.id; STYLE_PROPS.forEach(p => { if (b[p] !== undefined && a[p] === undefined) a[p] = b[p]; }); a.ch.forEach((c, i) => { if (b.ch[i]) go(c, b.ch[i]); }); };
@@ -2447,7 +2571,9 @@
     nd.arrows = arrowsOf(od).filter(a => seen.has(a.from) && seen.has(a.to));
   }
   bin.addEventListener('focus', () => { bracketSession = false; });
-  bin.addEventListener('input', debounce(() => {
+  let bracketTimer;
+  function applyBracket() {
+    bracketTimer = null;
     autoRows();
     try {
       let nd;
@@ -2467,15 +2593,22 @@
       S.doc = nd; $('#bracketErr').textContent = '';
       render({ keepText: true, animate: false });
     } catch (e) { $('#bracketErr').textContent = e.message; }
-  }, 250));
+  }
+  function flushBracket() {
+    if (bracketTimer) { clearTimeout(bracketTimer); applyBracket(); }
+  }
+  bin.addEventListener('input', () => {
+    clearTimeout(bracketTimer);
+    bracketTimer = setTimeout(applyBracket, 220);
+  });
   bin.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fit(); return; }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); flushBracket(); fit(); return; }
     const a = bin.selectionStart, b = bin.selectionEnd;
     if (e.key === '[') { e.preventDefault(); const inner = bin.value.slice(a, b); bin.setRangeText('[' + inner + ']', a, b, 'start'); bin.setSelectionRange(a + 1, a + 1 + inner.length); bin.dispatchEvent(new Event('input')); return; }
     if (e.key === ']' && a === b && bin.value[a] === ']') { e.preventDefault(); bin.setSelectionRange(a + 1, a + 1); return; }
     if (e.key === 'Backspace' && a === b && bin.value[a - 1] === '[' && bin.value[a] === ']') { e.preventDefault(); bin.setRangeText('', a - 1, a + 1, 'start'); bin.dispatchEvent(new Event('input')); }
   });
-  bin.addEventListener('blur', () => { if (S.features.deriv && S.deriv.rec && bracketSession) addStep('Edit brackets', S.undo[S.undo.length - 1]); syncBracket(); renderTimeline(); if (bracketSession) fit(); });
+  bin.addEventListener('blur', () => { flushBracket(); if ($('#bracketErr').textContent) return; if (S.features.deriv && S.deriv.rec && bracketSession) addStep('Edit brackets', S.undo[S.undo.length - 1]); syncBracket(); renderTimeline(); if (bracketSession) fit(); });
 
   /* ═════════════ Panels: labels, structures, lexicon, examples, parse ═════════════ */
   function fillPalette() {
@@ -2483,7 +2616,7 @@
     let cats = C.cats.map(c => c.label);
     if (!cats.length) { const s = new Set(); C.gram.rules.forEach(r => { s.add(r.lhs); r.rhs.forEach(x => s.add(x.s)); }); C.lex.entries.forEach(e => s.add(e.cat)); cats = [...s]; }
     const pc = $('#palCats');
-    pc.innerHTML = cats.length ? cats.map(c => { const rl = richLabel(c); const cc = catColor(c); return `<span class="chip" data-cat="${esc(c)}"${cc ? ` style="--cc:${cc}"` : ''} title="Click: label / group / add under the selection · Drag: drop anywhere"><span${rl.bar ? ` class="ovl${rl.bar > 1 ? '2' : ''}"` : ''}>${esc(rl.base)}</span>${rl.sub ? `<sub>${esc(rl.sub)}</sub>` : ''}</span>`; }).join('') : '<span class="muted small">No labels yet — press <b>edit</b> to add some.</span>';
+    pc.innerHTML = cats.length ? cats.map(c => { const rl = richLabel(c); const cc = catColor(c); return `<span class="chip${rl.base.length >= 5 ? ' long' : ''}" data-cat="${esc(c)}"${cc ? ` style="--cc:${cc}"` : ''} title="Click: label / group / add under the selection · Drag: drop anywhere"><span${rl.bar ? ` class="ovl${rl.bar > 1 ? '2' : ''}"` : ''}>${esc(rl.base)}</span>${rl.sub ? `<sub>${esc(rl.sub)}</sub>` : ''}</span>`; }).join('') : '<span class="muted small">No labels yet — press <b>edit</b> to add some.</span>';
     pc.querySelectorAll('.chip').forEach(el => chipPointer(el, () => T.mk(el.dataset.cat), el.dataset.cat, () => applyLabel(el.dataset.cat)));
     fillStructs();
     fillLex();
@@ -2503,23 +2636,50 @@
     else insertNew(e.node, { id, zone: 'child' });
     startSnippet(e.holes);
   }
+  // Draw the branching pattern of each template, including user-defined ones.
+  function templateIcon(t) {
+    const root = T.expandTemplate(t, T.labelForTemplate(t, 'X') || 'XP', 'X').node;
+    let leaves = 0, depth = 0;
+    const edges = [];
+    function visit(n, y) {
+      depth = Math.max(depth, y);
+      if (!n.ch.length || n.roof) return leaves++;
+      const xs = n.ch.map(child => visit(child, y + 1));
+      const x = (xs[0] + xs[xs.length - 1]) / 2;
+      xs.forEach(child => edges.push([x, y, child]));
+      return x;
+    }
+    visit(root, 0);
+    const px = x => leaves === 1 ? 12 : 3 + 18 * x / (leaves - 1);
+    const py = y => 3 + 18 * y / depth;
+    return icon(root.roof ? 'M12 3 2 21h20Z' : edges.map(([x, y, child]) => `M${px(x)} ${py(y)}L${px(child)} ${py(y+1)}`).join(''));
+  }
   function fillStructs() {
     const box = $('#palStruct');
     const list = (S.tpl && S.tpl.list) || [];
+    const more = $('#moreTemplates');
+    more.hidden = list.length <= 4;
+    more.textContent = box.classList.contains('expanded') ? 'Show fewer' : 'Show all ' + list.length + ' templates';
     const head = () => ($('#xHead').value || 'X').trim() || 'X';
+    $('#xHeadRow').style.display = list.some(t => t.trigger.includes('$X')) ? '' : 'none';
     box.innerHTML = list.length ? list.map((t, i) => `<span class="chip struct" data-t="${i}" title="${esc(T.templatePreview(t, T.labelForTemplate(t, head())))} — click: insert under the selection (or fill an empty slot) · drag: drop anywhere">${esc(t.name)}</span>`).join('') : '<span class="muted small">No templates — press <b>edit</b> to write some.</span>';
     box.querySelectorAll('.chip').forEach(el => {
       const t = list[+el.dataset.t];
+      el.insertAdjacentHTML('afterbegin', templateIcon(t));
       const make = () => { const e = T.expandTemplate(t, T.labelForTemplate(t, head()), t.trigger.includes('$X') ? head() : ''); S.pendingHoles = e.holes; return e.node; };
       chipPointer(el, make, t.name, () => insertTemplate(t));
     });
   }
   function fillLex() {
     const f = $('#lexFilter').value.trim().toLowerCase();
+    // every theory with a word list shows it; hidden where leaves interpret themselves (logic, arithmetic) and in HPSG (own lexicon below)
+    const selfLeaves = !S.C.lex.entries.length && (S.theory.leafFallback || 'none') !== 'none';
+    $('#lexGroup').style.display = isHpsg() || selfLeaves ? 'none' : '';
+    $('#lexFilter').style.display = S.C.lex.entries.length > 12 ? '' : 'none';
     const seen = new Set();
     const items = S.C.lex.entries.filter(e => { const k = e.word + '|' + e.cat; if (seen.has(k)) return false; seen.add(k); return !f || e.word.toLowerCase().includes(f) || e.cat.toLowerCase().includes(f); }).slice(0, 120);
     const pl = $('#palLex');
-    pl.innerHTML = items.length ? items.map((e, i) => `<span class="chip" data-i="${i}" title="${esc(e.cat)}${e.type ? ' : ' + esc(e.type) : ''}${e.term ? ' — ' + esc(e.term) : ''}">${esc(e.word)}<small>${esc(e.cat)}</small></span>`).join('') : '<span class="muted small">Lexicon is empty.</span>';
+    pl.innerHTML = items.length ? items.map((e, i) => `<span class="chip" data-i="${i}" title="${esc(e.cat)}${e.type ? ' : ' + esc(e.type) : ''}${e.term ? ' — ' + esc(e.term) : ''}">${esc(e.word)}<small>${esc(e.cat)}</small></span>`).join('') : (f ? '<span class="muted small">No matches.</span>' : '<span class="muted small">No words yet — click <b>edit</b> to add some.</span>');
     pl.querySelectorAll('.chip').forEach(el => {
       const e = items[+el.dataset.i];
       const make = () => T.mk(e.cat, [T.mk(e.word)]);
@@ -2527,16 +2687,24 @@
     });
   }
   $('#lexFilter').addEventListener('input', fillLex);
-  $('#tplEditBtn').onclick = () => { const t = $('#tplText'); t.hidden = !t.hidden; $('#tplEditBtn').textContent = t.hidden ? 'edit' : 'done'; if (!t.hidden) t.focus(); };
+  $('#moreTemplates').onclick = e => {
+    const expanded = $('#palStruct').classList.toggle('expanded');
+    e.currentTarget.setAttribute('aria-expanded', expanded);
+    fillStructs();
+  };
   $('#xHead').addEventListener('input', fillStructs);
-  $('#catEditBtn').onclick = () => { const t = $('#catText'); t.hidden = !t.hidden; $('#catEditBtn').textContent = t.hidden ? 'edit' : 'done'; if (!t.hidden) t.focus(); };
+  for (const [button, section] of Object.entries({ catEditBtn: 'labels', tplEditBtn: 'templates', lexEditBtn: 'lexicon', rwEditBtn: 'rewrite' })) {
+    $('#' + button).onclick = () => setView('theory', section);
+  }
   function fillExamples() {
     const ex = S.theory.examples || [];
+    $('#startExample').hidden = !ex.some(x => x.doc || x.tree);
     $('#examples').innerHTML = ex.length ? ex.map((x, i) => `<button data-ex="${i}">${esc(x.name)}</button>`).join('') : '<span class="muted small">No examples in this theory.</span>';
   }
   $('#examples').addEventListener('click', e => { const b = e.target.closest('[data-ex]'); if (!b) return; loadExample(S.theory.examples[+b.dataset.ex]); });
   function loadExample(x) {
     if (!x) return;
+    closeDrawer();
     if (x.doc) {
       S.undo.push(snapshot()); S.redo = []; S.doc = deep(x.doc);
       if (S.theory.avmAutoFill) T.walkDoc(S.doc, n => { if (!n.avm) return; try { n.avm = AVM.str(AVM.fullySpecify(AVM.parse(n.avm), signature())); } catch { /* leave as is */ } }); arrowsOf(S.doc); T.bumpIds(S.doc); S.sel = []; render({ fit: true, animate: false }); }
@@ -2560,7 +2728,7 @@
     const s = $('#parseIn').value.trim(); if (!s) return;
     const out = $('#parseOut');
     try {
-      if (!S.C.gram.rules.length) throw new Error('This theory has no grammar rules (Theory tab).');
+      if (!S.C.gram.rules.length) throw new Error('This theory has no grammar rules (Theory view).');
       const res = T.parseSentence(s, S.C.gram, S.C.lex);
       S.parse = { results: res, i: 0 };
       if (!res.length) { out.innerHTML = `<span class="err">No parse.</span> The grammar does not generate this sentence from ${esc(S.C.gram.start || '?')}.`; return; }
@@ -2577,14 +2745,26 @@
   $('#parseBtn').onclick = doParse;
   $('#parseIn').addEventListener('keydown', e => { if (e.key === 'Enter') doParse(); });
   $('#parseOut').addEventListener('click', e => { const b = e.target.closest('[data-p]'); if (!b) return; const n = S.parse.results.length; S.parse.i = (S.parse.i + +b.dataset.p + n) % n; showParse(); });
-  const wordsGo = (inp) => { addWords(inp.value); inp.value = ''; };
+  function wordsGo(input) {
+    const words = input.value.trim();
+    if (!words) return;
+    closeDrawer();
+    addWords(words);
+    input.value = '';
+    wrap.focus({ preventScroll: true });
+  }
   $('#wordsBtn').onclick = () => wordsGo($('#wordsIn'));
-  $('#wordsIn').addEventListener('keydown', e => { if (e.key === 'Enter') wordsGo(e.target); });
+  $('#wordsIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wordsGo(e.target); } });
   $('#startWordsBtn').onclick = () => wordsGo($('#startWords'));
-  $('#startWords').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') wordsGo(e.target); });
+  $('#startWords').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); wordsGo(e.target); } });
   $('#startTop').onclick = () => newAndEdit(() => addRoot());
-  $('#startBrackets').onclick = () => { bin.focus(); bin.value = '[S [NP ] [VP ]]'; bin.setSelectionRange(7, 7); };
-  $('#startExample').onclick = () => loadExample(S.theory.examples[0]);
+  $('#copyBrackets').onclick = async () => {
+    try { await navigator.clipboard.writeText(bin.value); toast('Bracket notation copied'); }
+    catch { bin.focus(); bin.select(); toast('Text selected. Use your copy shortcut.'); }
+  };
+  $('#startExample').onclick = () => loadExample(S.theory.examples.find(x => x.doc || x.tree));
+  $('#findTree').onclick = openFind;
+  $('#commands').onclick = () => { closeDrawer(); openPalette(); };
   $('#startLearn').onclick = () => startLesson(Theories.lessons[0]);
 
   /* ═════════════ Transform tab ═════════════ */
@@ -2593,7 +2773,7 @@
     const box = $('#rwList'); if (!box || !S.C || !S.features.tx) return;
     const rules = S.C.rew.rules;
     const id = primary(); const h = id && T.find(S.doc, id);
-    if (!rules.length) { box.innerHTML = '<p class="muted small">No transformations defined yet. Write one above, e.g.<br><code>Swap: [$X ?a ?b] =&gt; [$X ?b ?a]</code></p>'; return; }
+    if (!rules.length) { box.innerHTML = '<p class="muted small">No transformations defined yet. Click <b>edit</b> and write one, e.g.<br><code>Swap: [$X ?a ?b] =&gt; [$X ?b ?a]</code></p>'; return; }
     box.innerHTML = rules.map((r, i) => {
       const m = h && T.matchRule(r, h.node, S.C.strip);
       return `<div class="rw-item${m ? ' match' : ''}"><b>${esc(r.name)}${r.manual ? ' <span class="hint">manual</span>' : ''}</b><span class="row"><button data-rw="${i}" ${m ? 'class="accent"' : ''} title="${m ? 'Apply to the selected node' : 'Apply where it first matches'}">${m ? 'Apply here' : 'Apply'}</button></span><code>${esc(r.src.replace(/^.*?:\s*/, ''))}</code></div>`;
@@ -2668,18 +2848,11 @@
   });
 
   /* ═════════════ Tabs & form bindings ═════════════ */
-  function switchTab(name) {
-    $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
-    $$('.tab').forEach(t => { t.hidden = t.id !== 'tab-' + name; });
-    if (name === 'transform') refreshRules();
-    if (name === 'model') runCalc();
-  }
-  $$('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $$('[data-th]').forEach(el => {
     const ev = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
-    el.addEventListener(ev, () => { S.theory[el.dataset.th] = el.type === 'checkbox' ? el.checked : el.value; if (['leave', 'moveIndex', 'dragMode'].includes(el.dataset.th)) syncDisplayControls(); onTheoryEdit(); });
+    el.addEventListener(ev, () => { if (S.centerView === 'theory') thRecord(el.dataset.th, el); S.theory[el.dataset.th] = el.type === 'checkbox' ? el.checked : el.value; $$(`[data-th="${el.dataset.th}"]`).forEach(o => { if (o !== el) { if (o.type === 'checkbox') o.checked = el.checked; else o.value = el.value; } }); if (['leave', 'moveIndex', 'dragMode'].includes(el.dataset.th)) syncDisplayControls(); onTheoryEdit(); });
   });
-  $('#th-name').addEventListener('input', e => { S.theory.name = e.target.value; const o = $('#modeSel').selectedOptions[0]; if (o && o.value === 'custom') o.textContent = e.target.value; autosave(); });
+  $('#th-name').addEventListener('input', e => { thRecord('name', e.target); S.theory.name = e.target.value; const o = $('#modeSel').selectedOptions[0]; if (o && o.value === 'custom') o.textContent = e.target.value; autosave(); });
   $$('[data-disp]').forEach(el => {
     if (el.tagName === 'BUTTON') el.addEventListener('click', () => { const k = el.dataset.disp; disp()[k] = !disp()[k]; syncDisplayControls(); render(); });
     else el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
@@ -2701,7 +2874,7 @@
   function sizeModeSel() {
     const ms = $('#modeSel'), o = ms.selectedOptions[0]; if (!o) return;
     const c = sizeModeSel.c || (sizeModeSel.c = document.createElement('canvas').getContext('2d'));
-    c.font = getComputedStyle(ms).font; ms.style.width = Math.ceil(c.measureText(o.textContent).width + 8) + 'px';
+    c.font = getComputedStyle(ms).font; ms.style.width = Math.ceil(c.measureText(o.textContent).width + 38) + 'px';
   }
   new MutationObserver(sizeModeSel).observe($('#modeSel'), { childList: true, subtree: true, characterData: true });
   $('#modeSel').addEventListener('input', sizeModeSel);
@@ -2712,14 +2885,14 @@
     const v = e.target.value;
     if (v.startsWith('my:')) { const t = myTheories()[+v.slice(3)]; if (t) setTheory(t, v); }
     else if (v !== 'custom') setTheory(Theories.byId(v), v);
-    $('#featMenu').hidden = true;
+    closeMenus();
   });
   $('#thSave').onclick = () => {
     const name = prompt('Save theory as:', S.theory.name); if (!name) return;
     S.theory.name = name; $('#th-name').value = name;
     const list = myTheories(); const i = list.findIndex(t => t.name === name);
     if (i >= 0) list[i] = deep(S.theory); else list.push(deep(S.theory));
-    store.set('arbor.theories', JSON.stringify(list));
+    if (!store.set('arbor.theories', JSON.stringify(list))) return toast('Could not save in this browser. Use File → Save file to keep a copy.', 6000);
     S.presetId = 'my:' + (i >= 0 ? i : list.length - 1); fillTheorySelect(); toast('Saved to “My theories” in this browser.');
   };
   $('#thReset').onclick = () => {
@@ -2731,39 +2904,58 @@
   $('#thImport').onclick = () => { fileMode = 'theory'; $('#fileIn').click(); };
 
   /* ═════════════ Files, share, export ═════════════ */
-  let fileMode = 'workspace';
-  function workspace() { return { arbor: 2, doc: S.doc, theory: S.theory, presetId: S.presetId, deriv: { steps: S.deriv.steps, cur: S.deriv.cur } }; }
+  let fileMode = 'workspace', importVersion = 0;
+  function workspace() { return { arbor: 2, features: S.features, doc: S.doc, theory: S.theory, presetId: S.presetId, deriv: { steps: S.deriv.steps, cur: S.deriv.cur } }; }
   function download(name, text, type = 'application/json') {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
   const fileBase = () => (T.yieldOf(S.doc.roots[0] || { label: 'tree', ch: [] }).slice(0, 5).join('-') || 'tree').replace(/[^\p{L}\p{N}-]+/gu, '_');
-  function saveFile() { download(`${fileBase()}.treditor.json`, JSON.stringify(workspace(), null, 1)); }
+  function saveFile() { flushBracket(); if (editing) finishEdit(true); download(`${fileBase()}.treditor.json`, JSON.stringify(workspace(), null, 1)); }
   function loadWorkspace(w) {
-    if (!w || !w.doc || !Array.isArray(w.doc.roots)) throw new Error('Not an Treditor file');
-    S.theory = normalizeTheory(w.theory || Theories.byId('syn'));
+    if (!w || !w.doc) throw new Error('Not a Treditor file.');
+    T.validateDoc(w.doc);
+    const nextTheory = normalizeTheory(w.theory || Theories.byId('syn'));
+    if (w.presetId != null && typeof w.presetId !== 'string') throw new Error('Invalid theory preset.');
+    const steps = w.deriv?.steps || [];
+    if (!Array.isArray(steps)) throw new Error('Derivation steps must be an array.');
+    steps.forEach(s => { if (!s || typeof s.desc !== 'string') throw new Error('Invalid derivation step.'); T.validateDoc(s.doc); });
+    const cur = w.deriv?.cur ?? -1;
+    if (!Number.isInteger(cur) || cur < -1 || cur >= steps.length) throw new Error('Invalid derivation position.');
+    stopPlay();
+    resetEditors(); S.redo = [];
+    if (w.features) for (const k of Object.keys(S.features)) if (typeof w.features[k] === 'boolean') S.features[k] = w.features[k];
+    S.theory = nextTheory;
     S.presetId = w.presetId && (Theories.byId(w.presetId) || w.presetId.startsWith('my:')) ? w.presetId : 'custom';
+    applyFeatures();
     S.doc = w.doc; arrowsOf(S.doc); T.bumpIds(S.doc);
-    S.deriv = { steps: (w.deriv && w.deriv.steps) || [], cur: (w.deriv && w.deriv.cur) ?? -1, rec: false };
+    S.deriv = { steps, cur, rec: false };
     S.deriv.steps.forEach(s => T.bumpIds(s.doc));
     S.sel = []; recompile(); fillTheorySelect(); fillTheoryForm();
+    if (S.centerView && S.centerView !== 'tree') setView(S.centerView);
     render({ fit: true, animate: false });
   }
   $('#btnSave').onclick = saveFile;
   $('#btnOpen').onclick = () => { fileMode = 'workspace'; $('#fileIn').click(); };
   $('#fileIn').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    const version = ++importVersion, mode = fileMode;
     try {
       const data = JSON.parse(await f.text());
-      if (fileMode === 'theory' || (!data.doc && data.lexicon !== undefined)) { setTheory(data.theory || data, 'custom', { loadExample: false }); toast('Theory imported.'); }
-      else { S.undo.push(snapshot()); loadWorkspace(data); toast('Opened ' + f.name); }
+      if (version !== importVersion) return;
+      if (mode === 'theory' || (data && !data.doc && data.lexicon !== undefined)) { setTheory(data.theory || data, 'custom', { loadExample: false }); toast('Theory imported.'); }
+      else { const before = snapshot(); loadWorkspace(data); S.undo.push(before); setView('tree'); toast('Opened ' + f.name); }
     } catch (err) { toast('Could not open: ' + err.message); }
   });
-  $('#btnNew').onclick = () => { if (S.doc.roots.length && !confirm('Start over with an empty canvas? (Undo can bring it back.)')) return; commit('Clear', () => { S.doc = { roots: [], arrows: [] }; }, { animate: false }); S.sel = []; };
+  $('#newTree').onclick = $('#btnNew').onclick = () => { if (S.doc.roots.length && !confirm('Start over with an empty canvas? (Undo can bring it back.)')) return; setView('tree'); commit('Clear', () => { S.doc = { roots: [], arrows: [] }; }, { animate: false }); S.sel = []; };
   $('#btnUndo').onclick = () => (S.centerView && S.centerView !== 'tree' ? thUndo(false) : undo()); $('#btnRedo').onclick = () => (S.centerView && S.centerView !== 'tree' ? thUndo(true) : redo());
 
-  const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64u = buf => {
+    const bytes = new Uint8Array(buf), chunks = [];
+    for (let i = 0; i < bytes.length; i += 32768) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 32768)));
+    return btoa(chunks.join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
   const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
   async function pack(obj) {
     const stream = new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
@@ -2782,15 +2974,61 @@
     } catch (e) { toast('Sharing failed: ' + e.message); }
   };
 
-  const toggleMenu = (btn, m) => { $(btn).onclick = e => { e.stopPropagation(); const hidden = $(m).hidden; $$('.menu-wrap .menu').forEach(x => { x.hidden = true; }); $(m).hidden = !hidden; }; };
-  toggleMenu('#btnExport', '#exportMenu'); toggleMenu('#btnFeatures', '#featMenu'); toggleMenu('#btnFile', '#fileMenu'); toggleMenu('#btnDisplay', '#dispMenu');
-  $('#fileMenu').addEventListener('click', e => { if (e.target.closest('button')) $('#fileMenu').hidden = true; });
-  document.addEventListener('click', e => { if (!e.target.closest('.menu-wrap')) $$('.menu-wrap .menu').forEach(x => { x.hidden = true; }); });
+  function closeMenus() {
+    $$('.menu-wrap .menu:not([hidden])').forEach(m => {
+      m.hidden = true;
+      m.previousElementSibling.setAttribute('aria-expanded', 'false');
+    });
+  }
+  function toggleMenu(btn, selector) {
+    const button = $(btn), pop = $(selector);
+    button.setAttribute('aria-controls', pop.id);
+    button.setAttribute('aria-expanded', 'false');
+    button.onclick = e => {
+      const opening = pop.hidden;
+      closeMenus();
+      if (!opening) return;
+      pop.hidden = false;
+      button.setAttribute('aria-expanded', 'true');
+      const r = button.getBoundingClientRect();
+      pop.style.top = (r.bottom + 6) + 'px';
+      pop.style.left = clamp(btn === '#btnDisplay' ? r.left : r.right - pop.offsetWidth, 8, innerWidth - pop.offsetWidth - 8) + 'px';
+      pop.style.maxHeight = Math.max(90, innerHeight - r.bottom - 16) + 'px';
+      if (!e.detail) pop.querySelector('button, input, select')?.focus();
+    };
+  }
+  window.addEventListener('resize', closeMenus);
+  document.addEventListener('keydown', e => {
+    const open = $('.menu-wrap .menu:not([hidden])');
+    if (e.key === 'Escape' && (open || (panels.drawer && $('#modal').hidden && $('#palette').hidden))) {
+      e.preventDefault(); e.stopPropagation();
+      if (open) { closeMenus(); open.previousElementSibling.focus(); return; }
+      else closeDrawer();
+    }
+    if (!open) return;
+    if (e.key === 'Tab') return;
+    e.stopPropagation();
+    if (e.target.tagName === 'BUTTON' && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+      e.preventDefault();
+      const items = [...open.querySelectorAll('button, input, select')].filter(x => x.offsetWidth);
+      const i = items.indexOf(document.activeElement);
+      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  }, true);
+  document.addEventListener('focusin', e => {
+    const open = $('.menu-wrap .menu:not([hidden])');
+    if (open && !open.parentElement.contains(e.target)) closeMenus();
+  });
+  toggleMenu('#btnExport', '#exportMenu'); toggleMenu('#btnFeatures', '#featMenu'); toggleMenu('#btnFile', '#fileMenu'); toggleMenu('#btnDisplay', '#dispMenu'); toggleMenu('#btnMore', '#helpMenu');
+  $('#helpMenu').addEventListener('click', e => { if (e.target.closest('button')) closeMenus(); });
+  $('#fileMenu').addEventListener('click', e => { if (e.target.closest('button')) closeMenus(); });
+  document.addEventListener('click', e => { if (!e.target.closest('.menu-wrap')) closeMenus(); });
   $('#exportMenu').addEventListener('click', e => {
     const b = e.target.closest('[data-exp]'); if (!b) return;
-    $('#exportMenu').hidden = true;
+    closeMenus();
     const kind = b.dataset.exp;
     if (kind === 'png' || kind === 'svg') return exportImage(kind);
+    if (kind === 'model') return download(modelsOf()[S.theory.activeModel].name.replace(/[^\w-]+/g, '_') + '.model.txt', S.theory.model || '');
     if (kind === 'theory') return download(`${(S.theory.name || 'theory').replace(/[^\w-]+/g, '_')}.theory.json`, JSON.stringify(S.theory, null, 1));
     const links = disp().arrows ? movementLinks(S.doc).map(a => ({ ...a, dash: a.dash !== false })) : [];
     let text = '';
@@ -2855,17 +3093,17 @@
     out.setAttribute('xmlns', ns); out.setAttribute('viewBox', `${b.x0 - pad} ${b.y0 - pad} ${W} ${H}`);
     out.setAttribute('width', W); out.setAttribute('height', H);
     out.style.position = 'absolute'; out.style.left = '-99999px';
-    const bg = getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim() || '#fff';
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
     out.innerHTML = `<rect x="${b.x0 - pad}" y="${b.y0 - pad}" width="${W}" height="${H}" fill="${bg}"/>` + $('#svg defs').outerHTML + $('#gEdges').outerHTML + $('#gArrows').outerHTML + $('#gNodes').outerHTML;
+    out.querySelectorAll('title, .uarrow-hit').forEach(t => t.remove());
     document.body.appendChild(out);
     const props = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'font-family', 'font-size', 'font-style', 'font-weight', 'opacity', 'paint-order', 'color'];
     out.querySelectorAll('*').forEach(el => {
       const cs = getComputedStyle(el);
       const st = props.map(p => `${p}:${cs.getPropertyValue(p)}`).join(';');
       el.setAttribute('style', st + ';' + (el.getAttribute('style') || ''));
-      el.removeAttribute('class');
     });
-    out.querySelectorAll('title, .uarrow-hit').forEach(t => t.remove());
+    out.querySelectorAll('[class]').forEach(el => el.removeAttribute('class'));
     out.querySelectorAll('[data-id],[data-arrow]').forEach(el => { el.removeAttribute('data-id'); el.removeAttribute('data-arrow'); });
     out.style.position = ''; out.style.left = '';
     const xml = new XMLSerializer().serializeToString(out);
@@ -2885,8 +3123,26 @@
 
   /* ═════════════ Modal, help, lessons ═════════════ */
   let modalClose = null;
-  function openModal(html, onClose) { $('#modalBody').innerHTML = html; $('#modal').hidden = false; modalClose = onClose || null; $('#modalBody').onclick = null; }
-  function closeModal() { $('#modal').hidden = true; if (modalClose) modalClose(); modalClose = null; }
+  let modalOrigin;
+  function openModal(html, onClose) {
+    if ($('#modal').hidden) modalOrigin = document.activeElement;
+    $('#modalBody').innerHTML = html;
+    $('#modal').hidden = false;
+    modalClose = onClose || null;
+    $('#modalBody').onclick = null;
+    $('#main').inert = $('#top').inert = true;
+    $('#modalX').focus({ preventScroll: true });
+  }
+  function closeModal() {
+    $('#modal').hidden = true;
+    $('#main').inert = false;
+    syncPanels();
+    const target = modalOrigin?.closest('.menu-wrap')?.querySelector('button') || modalOrigin;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    const callback = modalClose;
+    modalClose = null;
+    if (callback) callback();
+  }
   $('#modalX').onclick = closeModal;
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
@@ -2903,12 +3159,17 @@
         <tr><td>Selected arrow</td><td><kbd>Enter</kbd> label · <kbd>←/→</kbd> next arrow · <kbd>Del</kbd> delete · <kbd>Esc</kbd> back to its node</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>/<kbd>0</kbd></td><td>zoom in / out / fit</td></tr>
       </tbody></table>
+      <h3>Tree, Theory and Model</h3><table><tbody>
+        <tr><td><kbd>Ctrl</kbd> + <kbd>1</kbd>, <kbd>2</kbd> or <kbd>3</kbd></td><td>Switch editors. Each editor has its own undo history.</td></tr>
+        <tr><td>Theory</td><td>Filter with <kbd>Ctrl</kbd> + <kbd>F</kbd>. Select a definition to edit it. Drag to reorder, or use <kbd>Alt</kbd> + ↑ or ↓.</td></tr>
+        <tr><td>Model</td><td>Enter several individuals separated by commas. Choose a property and click its members. For a relation, choose a start and an end.</td></tr>
+      </tbody></table>
       <h3>Building</h3><table><tbody>
         <tr><td>Type a sentence → <b>Add words</b></td><td>each word becomes a node; select some and type a label to group them</td></tr>
         <tr><td>Drag a box on the canvas</td><td>select several nodes (Shift adds) · Shift-click also adds</td></tr>
         <tr><td>Type with nodes selected</td><td>one node: rename it · several: group them under a new node with that label</td></tr>
         <tr><td>Click a label chip</td><td>several selected: group under it · word: give it that mother · empty node: label it · otherwise: new daughter</td></tr>
-        <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>while typing a label: commit + new daughter / commit + new sister of the mother. Tab adds daughters on the right by default — switch to the left under Build → Options or with Ctrl+K “Tab adds…”. Left/right daughters are also in the node toolbar (+↙ / +↘), menu and palette.</td></tr>
+        <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>while typing a label: commit + new daughter / commit + new sister of the mother. Tab adds daughters on the right by default — switch to the left under Options or with Ctrl+K “Tab adds…”. Left/right daughters are also in the node toolbar (+↙ / +↘), menu and palette.</td></tr>
         <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>commit + new sister</td></tr>
         <tr><td>Arrows · <kbd>Alt</kbd>+←/→</td><td>navigate · reorder sisters</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>↑</kbd> · <kbd>Ctrl</kbd>+<kbd>G</kbd> · <kbd>Ctrl</kbd>+<kbd>M</kbd></td><td>add mother · group · Merge</td></tr>
@@ -2924,12 +3185,12 @@
       <h3>Moving</h3><table><tbody>
         <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+drag · <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+arrows</td><td>nudge a node (and its subtree) by hand — it resists a little, keeps clear of its sisters, and snaps back if its mother or sisters change. Reset from the right-click menu.</td></tr>
         <tr><td>Drop zones</td><td><b>middle</b> of a node = daughter · <b>left/right edge</b> = sister · <b>top edge</b> = adjoin above (Merge) · empty canvas = separate tree</td></tr>
-        <tr><td>Drag to rearrange / Drag to transform</td><td>rearranging just moves nodes; transforming is syntactic movement and leaves behind a trace, an unpronounced copy, nothing, or a custom placeholder (pick next to the switch; labels and index style under Build → Options). <kbd>Shift</kbd> while dropping does the other one · <kbd>Alt</kbd> copies</td></tr>
+        <tr><td>Drag to rearrange / Drag to transform</td><td>rearranging just moves nodes; transforming is syntactic movement and leaves behind a trace, an unpronounced copy, nothing, or a custom placeholder (pick next to the switch; labels and index style under Options). <kbd>Shift</kbd> while dropping does the other one · <kbd>Alt</kbd> copies</td></tr>
         <tr><td>Traces</td><td>a node labelled <code>t_i</code> (or an unpronounced <code>&lt;DP_i&gt;</code>) automatically gets an arrow to the node marked <code>_i</code></td></tr>
-        <tr><td>Arrows</td><td>select a node → ↷ → click the target. Arrows run in tidy lanes automatically; click any arrow (movement ones too) and drag its round handles to reshape it — middle = depth, ends = slide sideways; double-click a handle to reset. Keys: <kbd>↑↓</kbd> depth, <kbd>Alt</kbd>+<kbd>←→</kbd> / <kbd>Alt</kbd>+<kbd>⇧</kbd>+<kbd>←→</kbd> ends. Label, dash, route above/below, hide or delete from the inspector or right-click. Squared or curved style under Build → Options.</td></tr>
+        <tr><td>Arrows</td><td>select a node → ↷ → click the target. Arrows run in tidy lanes automatically; click any arrow (movement ones too) and drag its round handles to reshape it — middle = depth, ends = slide sideways; double-click a handle to reset. Keys: <kbd>↑↓</kbd> depth, <kbd>Alt</kbd>+<kbd>←→</kbd> / <kbd>Alt</kbd>+<kbd>⇧</kbd>+<kbd>←→</kbd> ends. Label, dash, route above/below, hide or delete from the inspector or right-click. Squared or curved style under Options.</td></tr>
       </tbody></table>
       <h3>Labels &amp; bracket notation</h3><table><tbody>
-        <tr><td><code>DP_i</code> · <code>X^max</code> · <code>T'</code></td><td>subscript · superscript · bar level (show as X′ or X̄ under Build → Options)</td></tr>
+        <tr><td><code>DP_i</code> · <code>X^max</code> · <code>T'</code></td><td>subscript · superscript · bar level (show as X′ or X̄ under Options)</td></tr>
         <tr><td><code>[S [NP Kim] [VP sleeps]]</code></td><td>labelled bracketing (<code>[.S …]</code> also works)</td></tr>
         <tr><td><code>[NP^ the old man]</code></td><td>triangle over the words</td></tr>
         <tr><td><code>[T{uφ, EPP} will]</code></td><td>features</td></tr>
@@ -2937,7 +3198,7 @@
         <tr><td><code>{New York}</code></td><td>one leaf containing spaces</td></tr>
       </tbody></table>
       <h3>Advanced (Features menu)</h3>
-      <p><b>Semantics</b> adds types, λ-terms, composition rules and models. <b>Grammar</b> checks trees against phrase-structure rules and parses sentences. <b>Transformations</b> are tree-rewriting rules (<code>Name: [pattern] =&gt; [result]</code> with <code>?x</code>, <code>?x*</code>, <code>$X</code>). The <b>Derivation timeline</b> records steps and plays them back as an animation. Everything about a theory is editable text on the Theory tab.</p>`);
+      <p><b>Semantics</b> adds types, λ-terms, composition rules and sentence evaluation. <b>Grammar</b> checks trees against phrase-structure rules and parses sentences. <b>Transformations</b> are tree-rewriting rules (<code>Name: [pattern] =&gt; [result]</code> with <code>?x</code>, <code>?x*</code>, <code>$X</code>). The <b>Derivation timeline</b> records steps and plays them back as an animation. Everything about a theory is editable text on the Theory view.</p>`);
   }
   $('#btnHelp').onclick = openHelp;
   function openContact() {
@@ -2949,11 +3210,12 @@
     openModal(`<h2>${C.name ? 'Made by ' + esc(C.name) : 'Contact'}</h2>
       ${C.blurb ? `<p>${esc(C.blurb)}</p>` : ''}
       ${rows.length ? `<table class="contact"><tbody>${rows.map(([l, v]) => `<tr><td class="muted">${l}</td><td>${v}</td></tr>`).join('')}</tbody></table>`
-        : '<p class="muted">No contact details yet — fill in <code>js/contact.js</code>.</p>'}`);
+        : '<p class="muted">No contact details yet — fill in <code>js/contact.js</code>.</p>'}
+      <p class="muted">Bug reports, feature ideas and trees you made with Treditor are all welcome.</p>`);
   }
   $('#btnContact').onclick = openContact;
-  $('#byline').onclick = openContact;
-  if ((window.CONTACT || {}).name) $('#bylineName').textContent = window.CONTACT.name;
+  if (!Object.values(window.CONTACT || {}).some(Boolean)) $('#btnContact').hidden = true;
+  $('#shortcuts').onclick = () => { closeDrawer(); openHelp(); };
   document.addEventListener('change', e => { if (e.target.id === 'hintsToggle') setHints(e.target.checked); });
   $('#btnLearn').onclick = () => {
     const tag = l => { const f = Object.keys(l.features || {}).filter(k => l.features[k]); return f.length ? `<span>uses ${f.map(k => ({ sem: 'semantics', gram: 'grammar', tx: 'transformations', deriv: 'timeline' }[k])).join(', ')}</span>` : '<span>basics</span>'; };
@@ -2962,21 +3224,66 @@
   };
   function startLesson(l) {
     const th = Theories.byId(l.theory);
-    setFeatures(l.features || {});
     if (S.presetId !== th.id) setTheory(th, th.id, { loadExample: false });
+    setFeatures(l.features || {});
+    setView('tree');
     const ex0 = th.examples[l.exampleIndex || 0];
     const tree = l.tree !== undefined ? l.tree : ex0 && ex0.tree;
     if (l.tree === undefined && ex0 && ex0.doc) loadExample(ex0); else loadTree(tree || '');
     S.deriv = { steps: [], cur: -1, rec: false }; renderTimeline();
-    switchTab(l.tab || 'build');
+    setView(['theory', 'model'].includes(l.tab) ? l.tab : 'tree');
     const card = $('#lessonCard');
     card.innerHTML = `<button class="x" aria-label="Close">×</button><h4>${esc(l.title)}</h4><ol>${l.steps.map(s => `<li>${s}</li>`).join('')}</ol>`;
     card.hidden = false;
     card.querySelector('.x').onclick = () => { card.hidden = true; };
-    if (!tree) setTimeout(() => $('#startWords').focus(), 50);
+    if (!tree) { $('.start-more').open = true; setTimeout(() => $('#startWords').focus(), 50); }
   }
 
-  $('#btnPanels').onclick = () => document.body.classList.toggle('panels-open');
+  // Dock panels when there is space, otherwise open one drawer at a time.
+  const narrow = matchMedia('(max-width: 960px)');
+  const panels = { left: true, right: null, drawer: null };
+  function syncPanels() {
+    const populated = !!S.doc.roots.length;
+    const [left, right] = ['Building tools', 'Inspector'];
+    for (const [id, label] of [['#btnPanels', left], ['#btnInspector', right]]) {
+      $(id).setAttribute('aria-label', label);
+      $(id).title = label;
+    }
+    $('#left .drawer-title span').textContent = left;
+    $('#right .drawer-title span').textContent = right;
+    document.body.classList.toggle('has-tree', populated);
+    for (const [name, button] of [['left', '#btnPanels'], ['right', '#btnInspector']]) {
+      const open = !document.body.classList.contains('view-ws') && (narrow.matches ? panels.drawer === name : panels[name] ?? populated);
+      document.body.classList.toggle(name + '-open', open);
+      $(button).setAttribute('aria-expanded', open);
+    }
+    $('#panelShade').hidden = !panels.drawer;
+    $('#center').inert = !!panels.drawer;
+    $('#top').inert = !!panels.drawer || !$('#modal').hidden;
+  }
+  function closeDrawer() {
+    if (!panels.drawer) return;
+    const side = panels.drawer;
+    panels.drawer = null;
+    syncPanels();
+    $(side === 'left' ? '#btnPanels' : '#btnInspector').focus({ preventScroll: true });
+  }
+  function togglePanel(name) {
+    if (narrow.matches) {
+      panels.drawer = name;
+      syncPanels();
+      $('#' + name + ' [data-close-panel]').focus({ preventScroll: true });
+    } else {
+      panels[name] = !document.body.classList.contains(name + '-open');
+      syncPanels();
+      if (!document.body.classList.contains('view-ws')) { autoRows(); fit(); }
+    }
+  }
+  $('#btnPanels').onclick = () => togglePanel('left');
+  $('#btnInspector').onclick = () => togglePanel('right');
+  $$('[data-close-panel], #panelShade').forEach(b => b.onclick = closeDrawer);
+  narrow.addEventListener('change', () => { closeDrawer(); syncPanels(); });
+  syncPanels();
 
   /* ═════════════ Command palette (every action by keyboard) ═════════════ */
   const pal = { items: [], all: [], hi: 0, mode: 'cmd', resolve: null };
@@ -2985,8 +3292,8 @@
     if (S.centerView === 'theory' && WS && WS.commands) C.push(...WS.commands());
     if (S.centerView === 'model' && MW && MW.commands) C.push(...MW.commands());
     if (S.centerView && S.centerView !== 'tree') {
-      add('Edit', 'Undo the last theory change', () => thUndo(false), 'Ctrl+Z'); add('Edit', 'Redo', () => thUndo(true), 'Ctrl+⇧Z');
-      add('View', 'Tree view', () => setView('tree'), 'Ctrl+1'); add('View', 'Theory editor', () => setView('theory'), 'Ctrl+2'); if (S.features.sem) add('View', 'Model editor', () => setView('model'), 'Ctrl+3');
+      add('Edit', 'Undo the last ' + S.centerView + ' change', () => thUndo(false), 'Ctrl+Z'); add('Edit', 'Redo', () => thUndo(true), 'Ctrl+⇧Z');
+      add('View', 'Tree view', () => setView('tree'), 'Ctrl+1'); add('View', 'Theory editor', () => setView('theory'), 'Ctrl+2'); add('View', 'Model editor', () => setView('model'), 'Ctrl+3');
       return C;
     }
     const id = primary(); const h = id && T.find(S.doc, id); const multi = S.sel.length > 1;
@@ -3073,7 +3380,8 @@
     add('View', (disp().arrowStyle || 'square') === 'curve' ? 'Arrows: squared lanes' : 'Arrows: smooth curves', () => { disp().arrowStyle = (disp().arrowStyle || 'square') === 'curve' ? 'square' : 'curve'; syncDisplayControls(); render(); });
     [['png', 'PNG image'], ['svg', 'SVG image'], ['forest', 'LaTeX (forest)'], ['qtree', 'LaTeX (qtree)'], ['bracket', 'Bracket notation']].forEach(([v, l]) => add('Export', l, () => $(`[data-exp="${v}"]`).click()));
     add('File', 'Save', saveFile, 'Ctrl+S'); add('File', 'Open…', () => $('#btnOpen').click()); add('File', 'Copy share link', () => $('#btnShare').click());
-    [['avm', 'feature structures (AVMs)'], ['sem', 'semantics'], ['gram', 'grammar & lexicon'], ['tx', 'transformations'], ['deriv', 'derivation timeline']].forEach(([f, l]) => add('Features', `${S.features[f] ? 'Turn off' : 'Turn on'} ${l}`, () => { S.features[f] = !S.features[f]; applyFeatures(); fillPalette(); render(); }));
+    [['avm', 'feature structures (AVMs)'], ['sem', 'semantics'], ['gram', 'grammar & lexicon'], ['tx', 'transformations'], ['deriv', 'derivation timeline']].forEach(([f, l]) => add('Features', `${S.features[f] ? 'Turn off' : 'Turn on'} ${l}`, () => { S.features[f] = !S.features[f]; applyFeatures(); fillPalette(); render();
+      if (S.centerView && S.centerView !== 'tree') setView(S.centerView); }));
     Theories.presets.forEach(p => add('Theory', p.name, () => setTheory(p, p.id)));
     (S.theory.examples || []).forEach(x => add('Example', x.name, () => loadExample(x)));
     Theories.lessons.forEach(l => add('Lesson', l.title, () => startLesson(l)));
@@ -3086,7 +3394,7 @@
       if (primary()) add('HPSG', 'Unfold everything on this node', () => setProp([primary()], 'fold', undefined, 'Unfold all'));
     }
     add('View', 'Tree view', () => setView('tree'), 'Ctrl+1'); add('View', 'Theory editor', () => setView('theory'), 'Ctrl+2');
-    if (S.features.sem) add('View', 'Model editor', () => setView('model'), 'Ctrl+3');
+    add('View', 'Model editor', () => setView('model'), 'Ctrl+3');
     add('Help', 'Keyboard & notation reference', openHelp, '?');
     add('Help', hintsOn() ? 'Hide hints' : 'Show hints', () => setHints(!hintsOn()));
     return C;
@@ -3095,8 +3403,8 @@
     pal.back = S.centerView && S.centerView !== 'tree' && document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
     closeMenu(); if (editing) finishEdit(true);
     pal.mode = 'cmd'; pal.all = commandList(); pal.resolve = null;
-    $('#palTitle').textContent = S.selArrow ? 'Arrow selected' : S.sel.length > 1 ? `${S.sel.length} nodes selected` : primary() ? `Node “${(T.find(S.doc, primary()).node.label) || '·'}” selected` : '';
-    $('#palIn').value = ''; $('#palIn').placeholder = 'Type a command… (triangle, arrow, move, daughter, export, X-bar…)';
+    $('#palTitle').textContent = S.centerView === 'theory' ? 'Theory' : S.centerView === 'model' ? 'Model' : S.selArrow ? 'Arrow selected' : S.sel.length > 1 ? `${S.sel.length} nodes selected` : primary() ? `Node “${(T.find(S.doc, primary()).node.label) || '·'}” selected` : '';
+    $('#palIn').value = ''; $('#palIn').placeholder = 'Find a command…';
     $('#palette').hidden = false; filterPalette(); $('#palIn').focus();
   }
   function closePalette(val) {
@@ -3206,7 +3514,7 @@
     const q = ($('#hpSearch').value || '').trim().toLowerCase();
     const list = HP.words.filter(w => !q || [w.form, w.entry, w.label, ...w.chain].join(' ').toLowerCase().includes(q)).slice(0, 250);
     box.innerHTML = list.length ? list.map((w, i) => `<div class="hp-w" data-w="${HP.words.indexOf(w)}" title="${esc(w.entry)}${w.chain.length ? ' → ' + esc(w.chain.join(' → ')) : ''} · click: insert under the selection · drag: drop anywhere"><b>${esc(w.form)}</b><span class="cat">${esc(w.label)}</span><small>${esc(w.chain.join(' › ') || 'lexical')}</small></div>`).join('')
-      : `<div class="quiet" style="padding:6px 8px">${G && !G.lexicon.length ? 'The lexicon is empty — write entries on the Theory tab (HPSG lexicon).' : 'No matches.'}</div>`;
+      : `<div class="quiet" style="padding:6px 8px">${G && !G.lexicon.length ? 'The lexicon is empty — write entries in the Theory view (HPSG lexicon).' : 'No matches.'}</div>`;
     box.querySelectorAll('.hp-w').forEach(el => { const w = HP.words[+el.dataset.w]; chipPointer(el, () => wordNode(w), w.form, () => insertWord(w)); });
     const pr = { ...TFS.DEFAULT_PRINCIPLES, ...(S.theory.hpsgPrinciples || {}) };
     const NAMES = { builtin: 'Built-in schemata (Head-Complement, Head-Specifier, …)', hfp: 'Head Feature Principle', valence: 'Valence Principle', sip: 'Semantic Inheritance', scp: 'Semantic Compositionality (RESTR ⊕)', gap: 'GAP Principle', phon: 'PHON = daughters’ PHON ⊕', caseC: 'Case Constraint (outranked NPs are [CASE acc])', binding: 'Binding Theory (Principles A and B)', aap: 'Anaphoric Agreement (coindexed NPs agree)', coordForm: 'Coordination shares FORM and VAL only (SWB ch. 9)', headOnly: 'Head-Only rule (off: a lone head is a Head-Complement phrase with no complements, and heads take all their complements)', leafTypes: 'Every structure resolves to a leaf type (total well-typedness)' };
@@ -3290,7 +3598,9 @@
         const cids = n.ch.map(c => c.id);
         if (cids.some(id => !built.has(id))) { if (onlyId) issues.set(n.id, 'Build the daughters first (or lexicalize the words).'); continue; }
         const hIdx = n.ch.findIndex(c => c.elabel === 'H');
-        const r = TFS.buildAt(roots, n.id, cids, G, hIdx >= 0 ? hIdx : null);
+        // a label that names an abbreviation (NP, NOM …) picks between rules that both apply
+        const lab = strip(n.label || ''); const isAbbr = !!lab && [...(G.abbr || new Map()).keys()].includes(lab.replace(/_\{?[^}]+\}?$/, ''));
+        const r = TFS.buildAt(roots, n.id, cids, G, hIdx >= 0 ? hIdx : null, isAbbr ? (m => TFS.labelFits(lab, m, G)) : null);
         if (r.err) { issues.set(n.id, r.err); continue; }
         roots = r.roots; built.add(n.id); changed = true;
         report.push(`${n.label || '·'}: ${r.schema.name}`);
@@ -3316,7 +3626,8 @@
     const all = HP.words.filter(w => w.form.toLowerCase() === form);
     const want = strip(n.label);
     const same = all.filter(w => w.label === want);
-    return same.length ? same : all;
+    const c = same.length ? same : all;
+    return [...c.filter(w => !w.gap), ...c.filter(w => w.gap)]; // readings with a gap (GAP ≠ ⟨ ⟩) last
   }
   // try combinations of lexical analyses (ambiguous words) and keep the one that builds best
   function buildBest(doc) {
@@ -3324,19 +3635,42 @@
     T.walkDoc(doc, n => { if (!n.avm && n.ch.length === 1 && !n.ch[0].ch.length) pre.push({ id: n.id, c: candidatesFor(n), form: n.ch[0].label }); });
     const missing = pre.filter(x => !x.c.length).map(x => x.form);
     const amb = pre.filter(x => x.c.length);
-    let best = null;
+    // phrases bottom-up (post-order); each word belongs to the lowest phrase above it
+    const order = []; const owner = new Map();
+    for (const r of doc.roots) (function po(n) { n.ch.forEach(po); if (n.ch.length && !(n.ch.length === 1 && !n.ch[0].ch.length)) order.push(n); })(r);
+    const pos = new Map(order.map((n, i) => [n.id, i]));
+    amb.forEach(x => { const own = order.find(n => n.ch.some(c => c.id === x.id)); owner.set(x.id, own ? pos.get(own.id) : order.length - 1); });
     const idx = amb.map(() => 0);
-    for (let tries = 0; tries < 64; tries++) {
+    let best = null, budget = 400;
+    const run = () => {
       const d2 = deep(doc); const given = new Map();
-      amb.forEach((x, k) => { const n = T.find(d2, x.id).node; const w = x.c[idx[k]]; given.set(x.id, w.tfs); n.avm = wordAvmText(w); if (!n.label || (S.theory.hpsgLabels && !TFS.labelFits(strip(n.label), w.tfs, HP.G))) n.label = w.label || n.label; });
-      const br = buildTree(d2, null, given);
+      // each word's tags after the previous word's, so an unbuilt tree still reads as one structure
+      amb.forEach((x, k) => { const n = T.find(d2, x.id).node; const w = x.c[idx[k]]; given.set(x.id, w.tfs); n.avm = wordAvmText(w, maxTagIn(d2)); if (!n.label || (S.theory.hpsgLabels && !TFS.labelFits(strip(n.label), w.tfs, HP.G))) n.label = w.label || n.label; });
+      const br = buildTree(d2, null, given); budget--;
       const score = br.issues.size * 100 - br.report.length;
       if (!best || score < best.score) best = { d2, br, score };
-      if (!br.issues.size) break;
-      let k = 0; while (k < amb.length) { idx[k]++; if (idx[k] < amb[k].c.length) break; idx[k] = 0; k++; }
-      if (k === amb.length) break;
+      return br;
+    };
+    // the phrases up to i, and the words under them, built without a problem?
+    const okUpTo = (br, i) => ![...br.issues.keys()].some(id => (pos.has(id) ? pos.get(id) <= i : (owner.get(id) ?? order.length) <= i));
+    // depth-first: choose the readings of phrase i's own words so that everything up to i builds; backtrack if a later phrase fails
+    // (readings with a gap come last in each list, so the plain analysis is found first)
+    function dfs(i) {
+      if (i >= order.length) return true;
+      const mine = amb.map((x, k) => k).filter(k => owner.get(amb[k].id) === i);
+      mine.forEach(k => { idx[k] = 0; });
+      for (;;) {
+        if (budget <= 0) return false;
+        const br = run();
+        if (!br.issues.size) return true;
+        if (okUpTo(br, i) && dfs(i + 1)) return true;
+        if (budget <= 0) return false;
+        let j = 0; while (j < mine.length) { const k = mine[j]; idx[k]++; if (idx[k] < amb[k].c.length) break; idx[k] = 0; j++; }
+        if (j === mine.length) return false;
+      }
     }
-    return { doc: best ? best.d2 : doc, br: best ? best.br : { issues: new Map(), report: [] }, lx: { done: amb.length, missing } };
+    if (amb.length || order.length) dfs(0); else run();
+    return { doc: best ? best.d2 : doc, lx: { done: amb.length, missing }, br: best ? best.br : { issues: new Map(), report: [] } };
   }
   function runBuild(mode) {
     const G = hpGrammar(); if (!G) { toast('Turn on Feature structures and write a grammar first.'); return; }
@@ -3351,7 +3685,7 @@
     HP.issues = br.issues; render({ animate: false });
     const bad = [...br.issues].map(([id, m]) => `<div class="hp-bad"><b>${esc((T.find(S.doc, id) || { node: { label: '?' } }).node.label || '·')}</b> — ${esc((m.split('\n').find(l => /do not unify|clashes|ARG|agree/i.test(l)) || m.split('\n')[0]))}</div>`).join('');
     rep.innerHTML = `${lx.done ? `<div class="hp-ok">${lx.done} word(s) lexicalized</div>` : ''}${lx.missing.length ? `<div class="hp-bad">Not in the lexicon: ${esc([...new Set(lx.missing)].join(', '))}</div>` : ''}${br.report.length ? `<div class="hp-ok">Built: ${esc(br.report.join(' · '))}</div>` : ''}${bad}`;
-    if (br.issues.size) toast(`${br.issues.size} node(s) could not be built — see the HPSG tab (hover a red node for details).`, 3500);
+    if (br.issues.size) toast(`${br.issues.size} node(s) could not be built — see the report on the left (hover a red node for details).`, 3500);
   }
   $('#hpLex').onclick = () => runBuild('lex');
   $('#hpDefaults').onclick = () => runCmd('avmDefaultsAll');
@@ -3412,37 +3746,111 @@
     const c = T.clone(node); meas(c); place(c, 2, 0);
     let out = '', H = 0;
     const go = n => {
-      H = Math.max(H, n._y + 6);
+      H = Math.max(H, n._y + (n.roof ? vg : 6));
       if (n.roof) out += `<path d="M${n._x} ${n._y + 3}l-${n._sw / 2 - 2} ${vg - 8}h${n._sw - 4}z"/>`;
       else n.ch.forEach(k => { out += `<line x1="${n._x}" y1="${n._y + 3}" x2="${k._x}" y2="${k._y - 9}"/>`; go(k); });
       out += n.label ? `<text x="${n._x}" y="${n._y}" text-anchor="middle">${esc(n.label.replace(/''$/, '″').replace(/'$/, '′'))}</text>` : `<circle class="slot" cx="${n._x}" cy="${n._y - 3}" r="2.6"/>`;
     };
     go(c);
-    return `<svg class="mini-tree" width="${Math.ceil(c._sw + 4)}" height="${Math.ceil(H + 2)}">${out}</svg>`;
+    return `<svg class="mini-tree" viewBox="0 0 ${Math.ceil(c._sw + 4)} ${Math.ceil(H + 2)}" width="${Math.ceil(c._sw + 4)}" height="${Math.ceil(H + 2)}">${out}</svg>`;
   }
   function templateMini(t, label) { try { const e = T.expandTemplate(t, label || T.labelForTemplate(t, 'X') || 'XP'); return e ? miniTree(e.node) : ''; } catch { return ''; } }
 
   /* ═════════════ Theory & model workspaces (centre pane) ═════════════ */
   let WS = null, MW = null;
   const ruleCache = { key: null, map: new Map() };
-  const TH = { undo: [], redo: [] };
-  function thRecord(f) {
-    const now = Date.now(); const top = TH.undo[TH.undo.length - 1];
-    if (top && top.f === f && now - top.t < 1200) { top.t = now; return; } // coalesce typing bursts
-    TH.undo.push({ f, before: S.theory[f] || '', t: now }); if (TH.undo.length > 200) TH.undo.shift(); TH.redo = [];
+  const TH = { undo: [], redo: [] }, MH = { undo: [], redo: [] };
+  function resetEditors() {
+    for (const h of [TH, MH]) { h.undo.length = h.redo.length = 0; h.input = null; }
+    folded.clear(); WS?.reset(); MW?.reset();
+  }
+  function activeHistory() {
+    return S.centerView === 'model' ? MH : S.centerView === 'theory' ? TH : S;
+  }
+  function syncHistory() {
+    const history = activeHistory();
+    $('#btnUndo').disabled = !history.undo.length;
+    $('#btnRedo').disabled = !history.redo.length;
+  }
+  function captureEdit(f) {
+    if (Array.isArray(f)) return { f, before: Object.fromEntries(f.map(k => [k, S.theory[k]])) };
+    if (f === 'renameType') {
+      const { signature, hpsgLex, hpsgRules } = S.theory;
+      return { f, before: { signature, hpsgLex, hpsgRules } };
+    }
+    if (f !== 'model') return { f, before: S.theory[f] };
+    return { f, before: {
+      models: modelsOf().map(m => ({ ...m })),
+      activeModel: S.theory.activeModel, cmpFormulas: [...(S.theory.cmpFormulas || [])],
+    } };
+  }
+  function thRecord(f, input = null) {
+    const history = f === 'model' ? MH : TH;
+    const now = Date.now(), top = history.undo.at(-1);
+    const typing = input?.matches('textarea,input:not([type]),input[type=text],input[type=color]');
+    const merge = typing && history.input === input && top?.f === f && now - history.time < 1000;
+    history.input = typing ? input : null;
+    history.time = now;
+    if (merge) return;
+    history.undo.push(captureEdit(f));
+    if (history.undo.length > 200) history.undo.shift();
+    history.redo.length = 0;
+    syncHistory();
   }
   function thUndo(redoing) {
-    const from = redoing ? TH.redo : TH.undo, to = redoing ? TH.undo : TH.redo;
-    const h = from.pop(); if (!h) { toast(redoing ? 'Nothing to redo in the theory.' : 'Nothing to undo in the theory.'); return; }
-    to.push({ f: h.f, before: S.theory[h.f] || '', t: 0 });
-    S.theory[h.f] = h.before;
-    if (h.f === 'model') { const ms = modelsOf(); ms[S.theory.activeModel].text = h.before; }
-    const ta = document.querySelector(`[data-th="${h.f}"]`); if (ta) ta.value = h.before;
+    const history = activeHistory();
+    const from = redoing ? history.redo : history.undo, to = redoing ? history.undo : history.redo;
+    const h = from.pop();
+    if (!h) return toast(redoing ? 'Nothing to redo.' : 'Nothing to undo.');
+    history.input = null;
+    to.push(captureEdit(h.f));
+    if (history === MH) {
+      Object.assign(S.theory, h.before);
+      S.theory.model = modelsOf()[S.theory.activeModel].text;
+    } else {
+      if (h.f === 'renameType' || Array.isArray(h.f)) Object.assign(S.theory, h.before);
+      else S.theory[h.f] = h.before;
+      fillTheoryForm();
+    }
     recompile(); render({ animate: false });
-    if (WS && S.centerView === 'theory') WS.repaint(); if (MW && S.centerView === 'model') MW.show();
-    toast(`${redoing ? 'Redid' : 'Undid'} a change to ${h.f === 'signature' ? 'types' : h.f}`, 1600);
+    if (history === TH) WS.repaint(); else MW.show();
+    autosave();
   }
   const wsApi = {
+    treePattern: () => {
+      const focus = primary();
+      const node = (focus && T.find(S.doc, focus)?.node) || S.doc.roots[0];
+      if (!node) return null;
+      const shape = n => T.mk(n.ch.length ? n.label : '_',n.ch.map(shape));
+      return { trigger: node.label || '*', body: T.toBracket({roots:[shape(node)]}) };
+    },
+    renameType: (signature, hpsgLex, hpsgRules) => {
+      thRecord('renameType');
+      Object.assign(S.theory, { signature, hpsgLex, hpsgRules });
+      fillTheoryForm(); onTheoryEdit();
+    },
+    categoryColour: catColor,
+    coloursOn: () => disp().labelColors !== false,
+    setColours: enabled => { disp().labelColors = enabled; syncDisplayControls(); render(); },
+    useRow: (field, row, index) => {
+      recompile();
+      setView('tree');
+      if (field === 'categories') applyLabel(row.label);
+      if (field === 'templates') {
+        const t = S.tpl.list.find(t => t.line === index + 1);
+        if (t) insertTemplate(t);
+      }
+      if (field === 'lexicon') {
+        const word = T.mk(row.words.split(',')[0].trim());
+        const p = primary();
+        insertNew(row.cat ? T.mk(row.cat, [word]) : word, p ? { id: p, zone: 'child' } : { zone: 'root' });
+      }
+    },
+    locate: label => {
+      const ids = [];
+      T.walkDoc(S.doc, n => { if (S.C.strip(n.label) === label) ids.push(n.id); });
+      setView('tree'); select(ids);
+    },
     get: f => S.theory[f] || '',
     datalists: () => {
       const cats = new Set([...(S.C ? S.C.cats.map(c => c.label) : []), ...(S.C ? S.C.lex.entries.map(e => e.cat) : [])].filter(Boolean));
@@ -3453,7 +3861,18 @@
       return `<datalist id="twCats">${[...cats].map(opt).join('')}</datalist><datalist id="twTypes">${[...types].map(opt).join('')}</datalist>`;
     },
     toModel: () => setView('model'),
-    set: (f, text) => { if ((S.theory[f] || '') !== text) thRecord(f); S.theory[f] = text; const ta = document.querySelector(`[data-th="${f}"]`); if (ta && document.activeElement !== ta) ta.value = text; onTheoryEdit(); },
+    // several fields in one undoable step (renaming a label renames it in rules, lexicon and templates too)
+    setMany: obj => {
+      const keys = Object.keys(obj).filter(k => (S.theory[k] || '') !== obj[k]);
+      if (!keys.length) return;
+      thRecord(keys);
+      for (const k of keys) { S.theory[k] = obj[k]; $$(`[data-th="${k}"]`).forEach(ta => { if (document.activeElement !== ta) ta.value = obj[k]; }); }
+      onTheoryEdit();
+    },
+    setName: v => { const n = $('#th-name'); n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); },
+    enable: f => { const cb = $(`[data-feature="${f}"]`); if (cb && !cb.checked) cb.click(); },
+    avmSvg: text => { if (!String(text || '').trim()) return ''; try { return avmSvg(AVM.parse(text)); } catch { return `<code>${esc(text)}</code>`; } },
+    set: (f, text, input) => { if ((S.theory[f] || '') !== text) thRecord(f, input); S.theory[f] = text; $$(`[data-th="${f}"]`).forEach(ta => { if (document.activeElement !== ta) ta.value = text; }); onTheoryEdit(); },
     features: () => S.features,
     isHpsg,
     errors: () => (S.C ? S.C.errors : []),
@@ -3462,7 +3881,7 @@
     rewriteMatches: r => { try { const p = Tree.parseRewrite(`${r.name || 'r'}: ${r.lhs} => ${r.rhs}`); if (!p.rules.length) return 0; let n = 0; T.walkDoc(S.doc, x => { if (T.matchRule(p.rules[0], x, S.C.strip)) n++; }); return n; } catch { return 0; } },
     tw: (t, sz) => tw(t, sz),
     templateMini: (body, trigger) => { const p = T.parseTemplates(`x: ${trigger || '*'} => ${body}`); return p.list[0] ? templateMini(p.list[0]) : ''; },
-    mountAvm: (el, o) => AVM.mountEditor(el, { get: o.get, set: o.set, signature, autoFill: () => !!S.theory.avmAutoFill }),
+    mountAvm: (el, o) => AVM.mountEditor(el, { get: o.get, set: o.set, signature, autoFill: () => !!S.theory.avmAutoFill, compact: true }),
     expandedSvg: name => { const G = hpGrammar(); if (!G) return ''; try { const c = G.expC(name); return c ? avmSvg(TFS.toAVM([c], G, { compact: false })[0]) : ''; } catch (e) { return `<span class="err">${esc(e.message)}</span>`; } },
     typeNames: () => (HP.G ? [...HP.G.types.keys()] : []),
     labelCount: lab => { let n = 0; T.walkDoc(S.doc, x => { if (S.C.strip(x.label) === lab) n++; }); return n; },
@@ -3489,14 +3908,24 @@
   const modelCache = new Map();
   const mwApi = {
     models: modelsOf,
+    saveLayout: (positions, record = true) => {
+      if (record) thRecord('model');
+      modelsOf()[S.theory.activeModel].positions = [...positions];
+      autosave();
+    },
     activeModel: () => { modelsOf(); return S.theory.activeModel; },
     setActive: i => { const ms = modelsOf(); ms[S.theory.activeModel].text = S.theory.model || ''; S.theory.activeModel = i; S.theory.model = ms[i].text; onTheoryEdit(); },
-    setModelText: t => { if ((S.theory.model || '') !== t) thRecord('model'); const ms = modelsOf(); ms[S.theory.activeModel].text = t; S.theory.model = t; const ta = document.querySelector('[data-th="model"]'); if (ta) ta.value = t; onTheoryEdit(); },
-    addModel: dup => { const ms = modelsOf(); ms[S.theory.activeModel].text = S.theory.model || ''; const cur = ms[S.theory.activeModel]; let k = ms.length + 1; while (ms.some(m => m.name === `M${k}`)) k++; ms.push({ name: `M${k}`, text: dup ? cur.text : `D = {${(Logic.parseModel(cur.text).atoms || []).join(', ')}}` }); mwApi.setActive(ms.length - 1); },
-    deleteModel: () => { const ms = modelsOf(); if (ms.length < 2) return; ms.splice(S.theory.activeModel, 1); S.theory.activeModel = 0; S.theory.model = ms[0].text; onTheoryEdit(); },
-    renameModel: (i, nm) => { modelsOf()[i].name = nm; autosave(); },
-    mountModelEditor: el => ModelEditor.mount(el, { getText: () => S.theory.model || '', setText: t => mwApi.setModelText(t), consts: () => (S.C ? S.C.consts : new Map()), typeStr: t => Logic.typeStr(t, disp().typeStyle) }),
-    pasteFacts: facts => { const r = ModelEditor.addFacts(S.theory.model || '', facts); mwApi.setModelText(r.text); return r.n; },
+    setModelText: (t, input) => { if ((S.theory.model || '') !== t) thRecord('model', input); const ms = modelsOf(); ms[S.theory.activeModel].text = t; S.theory.model = t; onTheoryEdit(); },
+    addModel: dup => { thRecord('model'); const ms = modelsOf(); ms[S.theory.activeModel].text = S.theory.model || ''; const cur = ms[S.theory.activeModel]; let k = ms.length + 1; while (ms.some(m => m.name === `M${k}`)) k++; ms.push({ name: `M${k}`, positions:cur.positions, text: dup ? cur.text : [`D = {${(Logic.parseModel(cur.text).atoms || []).join(', ')}}`, ...cur.text.split('\n').filter(l => /^\s*@sort\b/.test(l)), ...Logic.parseModel(cur.text).sorts.filter(s => s.atoms.length).map(s => `${s.key} = {${s.atoms.join(', ')}}`)].join('\n') }); mwApi.setActive(ms.length - 1); },
+    deleteModel: () => { const ms = modelsOf(); if (ms.length < 2) return; thRecord('model');
+      ms.splice(S.theory.activeModel, 1);
+      S.theory.activeModel = 0; S.theory.model = ms[0].text; onTheoryEdit(); },
+    renameModel: (i, nm) => {
+      if (modelsOf()[i].name === nm) return;
+      if (modelsOf().some(m => m.name === nm)) return toast('That name is already in use.');
+      thRecord('model'); modelsOf()[i].name = nm; autosave();
+    },
+    constants: () => S.C?.consts || new Map(),
     compareRows: () => {
       const rows = [];
       if (S.sem) S.doc.roots.forEach(r => { const inf = infoOf(r.id); if (inf && inf.red && inf.tyStr === 't') rows.push({ label: T.yieldOf(r).join(' ') || r.label, term: Logic.show(inf.red), red: inf.red }); });
@@ -3506,32 +3935,51 @@
     evalIn: (row, i) => {
       if (row.err) return { text: '?', cls: 'warn', title: row.err };
       const text = modelsOf()[i].text;
-      const key = text + '\u0001' + JSON.stringify([...(S.C ? S.C.consts : new Map()).keys()]);
-      if (!modelCache.has(key)) { if (modelCache.size > 50) modelCache.clear(); modelCache.set(key, Logic.parseModel(text, S.C ? S.C.consts : new Map())); }
+      const key = text + '\u0001' + JSON.stringify([...(S.C ? S.C.consts : new Map())]) + '\u0001' + (S.theory.varTypes || '');
+      if (!modelCache.has(key)) { if (modelCache.size > 50) modelCache.clear(); const m = Logic.parseModel(text, S.C ? S.C.consts : new Map()); m.conv = S.C && S.C.conv; modelCache.set(key, m); }
       try { const v = Logic.evaluate(row.red, modelCache.get(key)); return typeof v === 'boolean' ? { text: v ? '1' : '0', cls: v ? 't1' : 't0' } : { text: Logic.showVal(v, modelCache.get(key)), cls: '' }; }
       catch (e) { return { text: /Presupposition/.test(e.message) ? '#' : '?', cls: 'warn', title: e.message }; }
     },
-    addFormula: f => { S.theory.cmpFormulas = [...(S.theory.cmpFormulas || []), f]; autosave(); },
-    removeFormula: i => { const r = mwApi.compareRows()[i]; if (r && r.formula) { S.theory.cmpFormulas.splice(r.fi, 1); autosave(); } },
+    addFormula: f => { thRecord('model'); S.theory.cmpFormulas = [...(S.theory.cmpFormulas || []), f]; autosave(); },
+    removeFormula: i => { const r = mwApi.compareRows()[i]; if (r && r.formula) { thRecord('model'); S.theory.cmpFormulas.splice(r.fi, 1); autosave(); } },
     toast,
   };
-  function setView(v) {
-    if (v === 'model' && !S.features.sem) v = 'tree';
+  wsApi.settings = $('#theorySettings');
+  mwApi.calculator = $('#calcGroup');
+  mwApi.calculate = runCalc;
+  wsApi.stash = mwApi.stash = $('#stash');
+  function setView(v, section) {
+    closeDrawer(); closeMenus();
+    if (v !== 'tree' && (S.centerView || 'tree') === 'tree') {
+      flushBracket();
+      if (editing) { if (editing.hole) endSnippet(); else finishEdit(true); }
+    }
+    if (S.centerView === 'theory' && v === 'model') recompile();
     S.centerView = v;
     document.body.classList.toggle('view-ws', v !== 'tree');
-    $$('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+    document.body.dataset.view = v;
+    syncPanels(); syncHistory();
+    $$('button[data-view]').forEach(b => {
+      b.classList.toggle('on', b.dataset.view === v);
+      b.setAttribute('aria-pressed', b.dataset.view === v);
+    });
     const tree = v === 'tree';
-    ['#canvasbar', '#canvasWrap', '#textbar'].forEach(sel => { $(sel).hidden = !tree; });
-    $('#timeline').style.display = tree ? '' : 'none';
-    $('#workspace').hidden = v !== 'theory'; $('#modelspace').hidden = v !== 'model'; $('#statusbar').hidden = !tree;
+    for (const [view, selectors] of Object.entries({
+      tree: '#canvasbar, #canvasWrap, #textbar, #inspector, #statusbar, #timeline, #tab-build',
+      theory: '#workspace',
+      model: '#modelspace',
+    })) $$(selectors).forEach(part => { part.hidden = v !== view; });
     if (!tree) document.activeElement && document.activeElement.blur && document.activeElement.blur();
-    if (v === 'theory') { if (!WS) WS = TheoryWS.mount($('#workspace'), wsApi); WS.repaint(); }
-    if (v === 'model') { if (!MW) MW = TheoryWS.mountModels($('#modelspace'), mwApi); MW.show(); }
-    if (tree) { render({ animate: false }); wrap.focus({ preventScroll: true }); }
+    if (v === 'theory') { if (!WS) WS = TheoryEditor.mount($('#workspace'), wsApi); WS.show(section); }
+    if (v === 'model') {
+      if (!MW) MW = ModelCanvas.mount($('#modelspace'), mwApi);
+      MW.show();
+    }
+    if (tree) { recompile(); render({ animate: false, fit: S.fitOnReturn }); S.fitOnReturn = false; wrap.focus({ preventScroll: true }); }
   }
-  $$('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  $$('button[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   document.addEventListener('keydown', e => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.target.closest('dialog') || !(e.ctrlKey || e.metaKey) || e.altKey || !$('#modal').hidden || !$('#palette').hidden) return;
     const m = { Digit1: 'tree', Digit2: 'theory', Digit3: 'model' }[e.code]; if (!m) return;
     e.preventDefault(); setView(m);
   }, true);
@@ -3618,25 +4066,36 @@
   $('#btnImportTex').onclick = openImportTex;
 
   /* ═════════════ Persistence ═════════════ */
-  const autosave = debounce(() => { store.set('arbor.v2', JSON.stringify(workspace())); }, 600);
+  function persist() { $('#saveNotice').hidden = store.set('arbor.v2', JSON.stringify(workspace())); }
+  $('#saveFallback').onclick = saveFile;
+  const autosave = debounce(persist, 600);
+  window.addEventListener('pagehide', () => {
+    if (!S.C) return;
+    flushBracket();
+    if (editing) { if (editing.hole) endSnippet(); else finishEdit(true); }
+    persist();
+  });
 
   /* ═════════════ Init ═════════════ */
   async function init() {
     loadFeatures();
     S.theory = normalizeTheory(deep(Theories.byId('syn')));
-    mountModelEditor();
     applyFeatures();
     let loaded = false;
     const hm = /#w=([\w-]+)/.exec(location.hash);
     if (hm) {
-      try { const w = await unpack(hm[1]); if (w.features) { Object.assign(S.features, w.features); applyFeatures(); } loadWorkspace(w); loaded = true; toast('Opened shared tree.'); }
+      try { const w = await unpack(hm[1]); loadWorkspace(w); loaded = true; toast('Opened shared tree.'); }
       catch (e) { toast('Shared link could not be read: ' + e.message); }
     }
     if (!loaded) {
       const saved = store.get('arbor.v2');
       if (saved) { try { loadWorkspace(JSON.parse(saved)); loaded = true; } catch { /* ignore */ } }
     }
-    if (!loaded) setTheory(Theories.byId('syn'), 'syn', { loadExample: false });
+    if (!loaded) {
+      setTheory(Theories.byId('syn'), 'syn');
+      S.undo.length = 0;
+      syncHistory();
+    }
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { mcache.clear(); render({ animate: false, fit: true }); });
   }
   init();

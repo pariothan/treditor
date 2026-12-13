@@ -5,10 +5,38 @@ const Tree = (() => {
   let idc = 0;
   const newId = () => 'n' + (++idc).toString(36);
   function bumpIds(doc) {
-    walkDoc(doc, n => {
+    const bump = n => {
       const m = /^n([0-9a-z]+)$/.exec(n.id || '');
       if (m) idc = Math.max(idc, parseInt(m[1], 36));
-    });
+    };
+    walkDoc(doc, bump);
+    (doc.arrows || []).forEach(bump);
+  }
+  // Check imported JSON before any editor state is replaced. Work iteratively so
+  // malformed or excessively deep trees fail with a useful message, not a stack error.
+  function validateDoc(doc) {
+    if (!doc || !Array.isArray(doc.roots)) throw new Error('A tree needs a roots array.');
+    const ids = new Set(), seen = new Set(), stack = doc.roots.map(n => [n, 0]);
+    const checkId = item => {
+      if (typeof item.id !== 'string' || !/^[\w:-]+$/.test(item.id)) throw new Error('Every node and arrow needs a valid ID.');
+      if (ids.has(item.id)) throw new Error('Duplicate node or arrow ID: ' + item.id);
+      ids.add(item.id);
+    };
+    while (stack.length) {
+      const [n, depth] = stack.pop();
+      if (!n || typeof n !== 'object' || typeof n.label !== 'string' || !Array.isArray(n.ch)) throw new Error('Every node needs a text label and a children array.');
+      if (seen.has(n)) throw new Error('A node cannot occur in more than one place.');
+      if (depth > 256) throw new Error('The tree is too deep (maximum 256 levels).');
+      seen.add(n); checkId(n);
+      if (n.pos && (!Number.isFinite(n.pos.dx) || !Number.isFinite(n.pos.dy))) throw new Error('Node positions must be finite numbers.');
+      for (const child of n.ch) stack.push([child, depth + 1]);
+    }
+    if (doc.arrows != null && !Array.isArray(doc.arrows)) throw new Error('Arrows must be an array.');
+    for (const a of doc.arrows || []) {
+      if (!a || typeof a !== 'object' || typeof a.from !== 'string' || typeof a.to !== 'string') throw new Error('Every arrow needs a start and an end node.');
+      checkId(a);
+    }
+    return doc;
   }
   const mk = (label, ch = [], extra = {}) => ({ id: newId(), label, ch, ...extra });
 
@@ -727,7 +755,7 @@ const Tree = (() => {
   }
 
   return {
-    newId, bumpIds, mk, walk, walkDoc, find, rootOf, contains, clone, cloneDoc, yieldOf, leaves, detach, replaceNode, maxIndex,
+    newId, bumpIds, validateDoc, mk, walk, walkDoc, find, rootOf, contains, clone, cloneDoc, yieldOf, leaves, detach, replaceNode, maxIndex,
     parseBracket, toBracket, toBracketMap, parseLatex, looksLikeLatex, texToLabel, parseGrammar, parseLexicon, checkGrammar, matchSeq, parseSentence,
     parseRewrite, parseTemplates, expandTemplate, labelForTemplate, templatePreview, matchRule, applyRuleAt, findMatch, toForest, toQtree, texLabel,
   };

@@ -119,6 +119,7 @@ const Sem = (() => {
       }
     }
     const model = Logic.parseModel(th.model, consts); push('Model', model.errors);
+    model.conv = convFn;
 
     return {
       th, base, conv: convFn, gram, lex, lexSem, comp, rew, cats, strip, isTrace, isIndex,

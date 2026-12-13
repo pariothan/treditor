@@ -1,0 +1,21 @@
+# local dot-folders (editor settings, tool state) — only these two dotfiles are published
+/.*
+!/.gitignore
+!/.nojekyll
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# local tooling, scratch and test output
+tools/
+node_modules/
+*.log
+*.png
+*.pdf
+*.tex
+*.aux
+!assets/**
+backups/

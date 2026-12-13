@@ -18,7 +18,7 @@ const AVM = (() => {
     const err = m => new AvmError(`${m} (at ${i})`);
     function word() {
       if (s[i] === '"') { const j = s.indexOf('"', i + 1); if (j < 0) throw err('unclosed "'); const w = s.slice(i + 1, j); i = j + 1; return { w, q: true }; }
-      const m = /^(?:[^\s,[\]<>{}⟨⟩"&⊕/()]|\([^\s()]*\))+/u.exec(s.slice(i)); if (!m) return null;
+      const m = /^(?:[^\s,[\]<>{}⟨⟩"&⊕⊖/()]|\([^\s()]*\))+/u.exec(s.slice(i)); if (!m) return null;
       i += m[0].length; return { w: m[0] };
     }
     const sp = () => { while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++; };
@@ -34,6 +34,7 @@ const AVM = (() => {
         sp();
         if (s[i] === '&') { i++; v = conj(v, primary(inAvm)); continue; }
         if (s[i] === '⊕' || s.startsWith('++', i)) { i += s[i] === '⊕' ? 1 : 2; v = { k: 'app', args: [v, primary(inAvm)] }; continue; }
+        if (s[i] === '⊖' || s.startsWith('-- ', i)) { i += s[i] === '⊖' ? 1 : 2; v = { k: 'app', op: '⊖', args: [v, primary(inAvm)] }; continue; }
         break;
       }
       if (s[i] === '/' && s[i + 1] !== '/') { i++; v.def = primary(inAvm); }
@@ -52,10 +53,15 @@ const AVM = (() => {
       const tm = /^#([\p{L}\p{N}]+)(?:_\{?([\p{L}\p{N}]+)\}?)?/u.exec(s.slice(i));
       if (tm) {
         tag = tm[1]; tagSub = tm[2] || null; i += tm[0].length; sp();
-        if (isEnd(s[i]) || s[i] === '⊕' || s[i] === '&' || s[i] === '/' || s.startsWith('++', i) || (inAvm && featureAhead())) { const v = { k: 'none', tag }; if (tagSub) v.tagSub = tagSub; return v; }
+        if (isEnd(s[i]) || s[i] === '⊕' || s[i] === '⊖' || s[i] === '&' || s[i] === '/' || s.startsWith('++', i) || (inAvm && featureAhead())) { const v = { k: 'none', tag }; if (tagSub) v.tagSub = tagSub; return v; }
       }
       const c = peek();
       let v;
+      if (c === '(') { // a group: #3 (A ⊕ B)
+        i++; v = value(inAvm); ws(); if (s[i] !== ')') throw err("missing ')'"); i++;
+        if (tag) { v = { ...v, tag }; if (tagSub) v.tagSub = tagSub; }
+        return v;
+      }
       if (c === '[') v = avm();
       else if (c === '<' || c === '⟨') v = seq(c === '<' ? '>' : '⟩', 'list');
       else if (c === '{') v = seq('}', 'set');
@@ -125,7 +131,7 @@ const AVM = (() => {
     let body = '';
     if (v.k === 'atom') body = (v.q || /[\s,[\]<>{}"]/.test(v.v) ? `"${v.v}"` : v.v) + (v.avm ? str(v.avm, ind) : '');
     else if (v.k === 'list') { const it = v.items.map(x => (x.opt ? `(${str(x, ind)})` : str(x, ind))); if (v.open) it.push('...'); body = it.length ? `<${it.join(', ')}>` : '< >'; }
-    else if (v.k === 'app') body = v.args.map(x => str(x, ind)).join(' ⊕ ');
+    else if (v.k === 'app') { body = v.args.map(x => str(x, ind)).join(` ${v.op || '⊕'} `); if (tag || v.def) body = `(${body})`; } // a tagged sum is grouped: #3 (A ⊕ B)
     else if (v.k === 'conj') body = v.parts.map(x => str(x, ind)).join(' & ');
     else if (v.k === 'set') body = `{${v.items.map(x => str(x, ind)).join(', ')}}`;
     else if (v.k === 'avm') {
@@ -225,7 +231,7 @@ const AVM = (() => {
       }
       case 'app': case 'conj': {
         const parts = (v.k === 'app' ? v.args : v.parts).map((x, k) => measure(x, tw, o, path));
-        const opw = tw(v.k === 'app' ? ' ⊕ ' : ' & ', FS.val);
+        const opw = tw(v.k === 'app' ? ` ${v.op || '⊕'} ` : ' & ', FS.val);
         m = { w: parts.reduce((a, x) => a + x.w, 0) + opw * (parts.length - 1), h: Math.max(LINE, ...parts.map(x => x.h)), parts, opw };
         break;
       }
@@ -317,7 +323,7 @@ const AVM = (() => {
         const parts = v.k === 'app' ? v.args : v.parts; let cx = x;
         m.parts.forEach((pm, k) => {
           out += draw(parts[k], pm, cx, y, m.h); cx += pm.w;
-          if (k < m.parts.length - 1) { out += `<text class="avm-op" x="${cx + m.opw / 2}" y="${y + m.h / 2 + 4.5}" text-anchor="middle">${v.k === 'app' ? '⊕' : '&amp;'}</text>`; cx += m.opw; }
+          if (k < m.parts.length - 1) { out += `<text class="avm-op" x="${cx + m.opw / 2}" y="${y + m.h / 2 + 4.5}" text-anchor="middle">${v.k === 'app' ? (v.op || '⊕') : '&amp;'}</text>`; cx += m.opw; }
         });
         break;
       }
@@ -348,7 +354,7 @@ const AVM = (() => {
     const atom = w => { const p = atomParts(w); const base = p.bold ? `\\textbf{${p.base}}` : p.ital ? `\\textit{${p.base}}` : p.base; return p.sub ? `${base}$_{${p.sub}}$` : base; };
     if (v.k === 'atom') b = atom(v.v) + (v.avm ? tex(v.avm) : '');
     else if (v.k === 'list') b = `< ${[...v.items.map(x => (x.opt ? `(${tex(x)})` : tex(x))), ...(v.open ? ['\\ldots'] : [])].join(', ')} >`;
-    else if (v.k === 'app') b = v.args.map(tex).join(' $\\oplus$ ');
+    else if (v.k === 'app') b = v.args.map(tex).join(v.op === '⊖' ? ' $\\ominus$ ' : ' $\\oplus$ ');
     else if (v.k === 'conj') b = v.parts.map(tex).join(' \\& ');
     else if (v.k === 'set') b = `\\{ ${v.items.map(tex).join(', ')} \\}`;
     else if (v.k === 'avm') b = `[${v.type ? `\\type{${v.type}}` + (v.feats.length ? '\\\\ ' : '') : ''}${v.feats.map(r => `${r.f} & ${tex(r.v)}`).join('\\\\ ')}]`;
@@ -392,7 +398,7 @@ const AVM = (() => {
           if (x.open) parts.push('\\ldots');
           b = `${op}${parts.join(', ')}${cl}`;
         }
-      } else if (x.k === 'app') b = x.args.map(a => go(a, c)).join(' $\\oplus$ ');
+      } else if (x.k === 'app') b = x.args.map(a => go(a, c)).join(x.op === '⊖' ? ' $\\ominus$ ' : ' $\\oplus$ ');
       else if (x.k === 'conj') b = x.parts.map(a => go(a, c)).join(' \\& ');
       else if (x.k === 'avm') {
         const inner = c + 2; // after "\["
@@ -626,6 +632,6 @@ const AVM = (() => {
     return { refresh: () => paint() };
   }
 
-  return { parse, str, measure, draw, tex, texAvmSty, avmStyBlock, parseSignature, fullySpecify, mountEditor, AvmError };
+  return { parse, str, measure, draw, tex, texAvmSty, avmStyBlock, parseSignature, fullySpecify, blankOf, tagColor, mountEditor, AvmError };
 })();
 if (typeof module !== 'undefined') module.exports = AVM;

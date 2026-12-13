@@ -36,6 +36,7 @@ const TFS = (() => {
     if (n.f) { c.f = new Map(); for (const [k, v] of n.f) c.f.set(k, copy(v, memo)); }
     if (n.def) c.def = copy(n.def, memo);
     if (n.apps) c.apps = n.apps.map(([a, b]) => [copy(a, memo), copy(b, memo)]);
+    if (n.minus) c.minus = n.minus.map(([a, b]) => [copy(a, memo), copy(b, memo)]);
     return c;
   }
   function nodesOf(root, out = new Set()) {
@@ -44,6 +45,7 @@ const TFS = (() => {
       const n = D(stack.pop()); if (!n || out.has(n)) continue; out.add(n);
       if (n.f) for (const v of n.f.values()) stack.push(v);
       if (n.apps) for (const [a, b] of n.apps) stack.push(a, b);
+      if (n.minus) for (const [a, b] of n.minus) stack.push(a, b);
     }
     return out;
   }
@@ -51,9 +53,12 @@ const TFS = (() => {
   /* ───────── grammar ───────── */
   function splitStatements(src) {
     const out = []; let cur = '', depth = 0, q = false, line = 1, startLine = 1;
-    const text = String(src || '').split('\n').map(l => (/^\s*[;#]/.test(l) ? '' : l.replace(/\s;.*$/, ''))).join('\n');
+    // Retain exact offsets for editing one declaration without rewriting its neighbours.
+    let start = -1;
+    const text = String(src || '').split('\n').map(l => l.replace(/^\s*[;#].*|\s;.*$/, m => ' '.repeat(m.length))).join('\n');
     for (let i = 0; i < text.length; i++) {
       const c = text[i];
+      if (start < 0 && !/\s/.test(c)) { start = i; startLine = line; }
       if (c === '\n') { line++; if (!cur.trim()) startLine = line; }
       if (c === '"') q = !q;
       if (!q) {
@@ -61,11 +66,11 @@ const TFS = (() => {
         if (']>})'.includes(c) || c === '⟩') depth = Math.max(0, depth - 1);
         if (c === '>' && text[i - 1] === '=') depth++; // '=>' in rules is not a closer
       }
-      if (c === '@' && !q && depth === 0 && !cur.trim()) { const j = text.indexOf('\n', i); const l = text.slice(i, j < 0 ? text.length : j); out.push({ s: l.trim(), line }); i = (j < 0 ? text.length : j) - 1; continue; }
-      if (c === '.' && !q && depth === 0 && (i + 1 >= text.length || /\s/.test(text[i + 1]))) { if (cur.trim()) out.push({ s: cur.trim(), line: startLine }); cur = ''; startLine = line; continue; }
+      if (c === '@' && !q && depth === 0 && !cur.trim()) { const j = text.indexOf('\n', i); const l = text.slice(i, j < 0 ? text.length : j); out.push({ s: l.trim(), line, start:i, end:i+l.trimEnd().length }); start = -1; i = (j < 0 ? text.length : j) - 1; continue; }
+      if (c === '.' && !q && depth === 0 && (i + 1 >= text.length || /\s/.test(text[i + 1]))) { if (cur.trim()) out.push({ s: cur.trim(), line: startLine, start, end:i+1 }); start = -1; cur = ''; startLine = line; continue; }
       cur += c;
     }
-    if (cur.trim()) out.push({ s: cur.trim(), line: startLine });
+    if (cur.trim()) out.push({ s: cur.trim(), line: startLine, start, end:text.trimEnd().length });
     return out;
   }
   // "a & b & [..]" → { sups: [a, b], avm: AVM value | null }
@@ -136,7 +141,7 @@ const TFS = (() => {
     Object.assign(G, grammarMethods);
     G.paths = {
       HEAD: G.pathOf('HEAD', ['SYN', 'HEAD']), SPR: G.pathOf('SPR', ['SYN', 'VAL', 'SPR']), COMPS: G.pathOf('COMPS', ['SYN', 'VAL', 'COMPS']),
-      MOD: G.pathOf('MOD', ['SYN', 'VAL', 'MOD']), GAP: G.pathOf('GAP', ['SYN', 'GAP']), RESTR: G.pathOf('RESTR', ['SEM', 'RESTR']),
+      MOD: G.pathOf('MOD', ['SYN', 'VAL', 'MOD']), GAP: G.pathOf('GAP', ['SYN', 'GAP']), STOPGAP: G.pathOf('STOP-GAP', ['SYN', 'STOP-GAP']), RESTR: G.pathOf('RESTR', ['SEM', 'RESTR']),
       INDEX: G.pathOf('INDEX', ['SEM', 'INDEX']), MODE: G.pathOf('MODE', ['SEM', 'MODE']), PHON: G.pathOf('PHON', ['PHON']), ARGST: G.pathOf('ARG-ST', ['ARG-ST']),
       CASE: G.pathOf('CASE', ['SYN', 'HEAD', 'CASE']), AGR: G.pathOf('AGR', ['SYN', 'HEAD', 'AGR']), FORM: G.pathOf('FORM', ['SYN', 'HEAD', 'FORM']),
     };
@@ -220,6 +225,7 @@ const TFS = (() => {
     if (b.def && !a.def) a.def = b.def;
     if (b.vname && !a.vname) a.vname = b.vname;
     if (b.apps) a.apps = (a.apps || []).concat(b.apps);
+    if (b.minus) a.minus = (a.minus || []).concat(b.minus);
     if (b.f) for (const [k, bv] of b.f) {
       const av = a.f && a.f.get(k);
       if (av) { if (!unify(av, bv, G)) { G.fail = `${k}: ${G.fail}`; return false; } }
@@ -284,7 +290,57 @@ const TFS = (() => {
       }
       const rr = D(r); const all = (rr.apps || []).concat(keep); rr.apps = all.length ? all : null;
     }
+    for (const n0 of nodesOf(root)) {
+      const r = D(n0); if (!r.minus || !r.minus.length) continue;
+      const keep = []; const todo = r.minus; r.minus = null;
+      for (const [b, c] of todo) {
+        const s = solveMinus(r, b, c, G);
+        if (s === false) return false;
+        if (s) solved = true; else keep.push([b, c]);
+      }
+      const rr = D(r); const all = (rr.minus || []).concat(keep); rr.minus = all.length ? all : null;
+    }
     return solved;
+  }
+  // R = B ⊖ C (SWB A.7): B without the members of C. Solved once B and C are known, or when R is as long as B (then C = ⟨ ⟩).
+  function solveMinus(r, b, c, G) {
+    const lb = listArr(b, G), lc = listArr(c, G), lr = listArr(r, G);
+    if (lc.closed && !lc.items.length) return unify(r, b, G) ? true : false; // B ⊖ ⟨ ⟩ = B
+    if (lb.closed && lc.closed) {
+      const rest = [...lb.items];
+      for (const x of lc.items) {
+        let k = rest.findIndex(y => D(y) === D(x));
+        if (k < 0) k = rest.findIndex(y => { const saved = G.fail; const ok = unify(copy(y), copy(x), G); G.fail = saved; return ok; });
+        if (k < 0) { G.fail = '⊖: an element to remove is not in the list'; return false; }
+        if (!unify(rest[k], x, G)) return false;
+        rest.splice(k, 1);
+      }
+      return unify(r, listOf(rest), G) ? true : false;
+    }
+    if (lb.closed && lr.closed) {
+      if (lr.items.length > lb.items.length) { G.fail = '⊖: the result is longer than the list'; return false; }
+      if (lr.items.length === lb.items.length) return unify(c, mk('elist'), G) && unify(r, b, G) ? true : false;
+    }
+    return null;
+  }
+  // words whose COMPS is B ⊖ C with C still open (SWB's word type): one reading per choice of gapped complement
+  function gapChoices(n, G, max = 1) {
+    const pend = [...nodesOf(n)].map(D).find(x => x.minus && x.minus.length);
+    if (!pend) return [{ tfs: n, gap: [] }];
+    const [b, c] = pend.minus[0];
+    const lb = listArr(b, G), lc = listArr(c, G);
+    if (lc.items.length || lc.closed) return [{ tfs: n, gap: [] }];
+    const picks = [[]]; if (max > 0 && lb.closed) lb.items.forEach((_, k) => picks.push([k]));
+    const out = [];
+    for (const pick of picks) {
+      const memo = new Map(); const n2 = copy(n, memo);
+      const c2 = memo.get(D(c)); const b2 = memo.get(D(b)); if (!c2 || !b2) continue;
+      const items = listArr(b2, G).items;
+      const saved = G.fail;
+      if (unify(c2, listOf(pick.map(k => items[k])), G) && expand(n2, G)) out.push({ tfs: D(n2), gap: pick });
+      G.fail = saved;
+    }
+    return out;
   }
 
   /* ───────── lint: things that compile but are almost certainly not what was meant ───────── */
@@ -372,9 +428,11 @@ const TFS = (() => {
       }
       return n;
     }
-    if (ctxType && G.types.has('index') && G.types.has(ctxType) && G.sub(ctxType, 'index') && !G.types.has(w)) {
+    // index variables (i, j, s1 …): where an index is expected, or a value like {index, none} whose direct subtype is index
+    const ixCtx = ctxType && G.types.has('index') && G.types.has(ctxType) && (G.sub(ctxType, 'index') || G.types.get('index').sups.includes(ctxType));
+    if (ixCtx && !G.types.has(w)) {
       const key = 'ix\u0001' + w;
-      if (!ctx.tags.has(key)) { const ix = mk(ctxType); ix.vname = w; ctx.tags.set(key, ix); }
+      if (!ctx.tags.has(key)) { const ix = mk(G.sub(ctxType, 'index') ? ctxType : 'index'); ix.vname = w; ctx.tags.set(key, ix); }
       return ctx.tags.get(key);
     }
     const pm = /^([^\s(]+)\(([^)]+)\)$/.exec(w);
@@ -426,7 +484,7 @@ const TFS = (() => {
         nodesOf(n).forEach(x => { if (x.t === 'nelist' || x.t === 'elist') x.lit = true; });
         break;
       }
-      case 'app': n = mk('list'); n.apps = [[toTFS(v.args[0], G, ctx, 'list'), toTFS(v.args[1], G, ctx, 'list')]]; break;
+      case 'app': n = mk('list'); n[v.op === '⊖' ? 'minus' : 'apps'] = [[toTFS(v.args[0], G, ctx, 'list'), toTFS(v.args[1], G, ctx, 'list')]]; break;
       case 'conj': { n = toTFS(v.parts[0], G, ctx, ctxType); for (const p of v.parts.slice(1)) { const nt = D(n).t; if (!unify(n, toTFS(p, G, ctx, nt !== TOP && G.types.has(nt) ? nt : ctxType), G)) throw new TfsError(G.fail); } break; }
       default: n = mk();
     }
@@ -451,6 +509,7 @@ const TFS = (() => {
       if (n.f) for (const v of n.f.values()) count(v, seen);
       if (n.def) count(n.def, seen);
       if (n.apps) for (const [a, b] of n.apps) { count(a, seen); count(b, seen); }
+      if (n.minus) for (const [a, b] of n.minus) { count(a, seen); count(b, seen); }
     };
     const seen = new Set(); roots.forEach(r => r && count(r, seen));
     const tagOf = new Map(); let nextTag = 1;
@@ -470,7 +529,7 @@ const TFS = (() => {
     const isElist = n => G.sub(n.t, 'elist');
     const uninformative = (n, declared, depth = 0) => {
       n = D(n);
-      if ((refs.get(n) || 0) > 1 || n.def || n.apps || n.vname || depth > 6) return false;
+      if ((refs.get(n) || 0) > 1 || n.def || n.apps || n.minus || n.vname || depth > 6) return false;
       if (declared && n.t !== declared.t) return false;
       if (!declared && n.t !== TOP) return false;
       if (n.f) for (const [k, v] of n.f) if (!uninformative(v, G.declaredType(n.t, k), depth + 1)) return false;
@@ -495,6 +554,7 @@ const TFS = (() => {
           v = { k: n.set ? 'set' : 'list', items: la.items.map(it => conv(it, null)) };
           if (!la.closed) v.open = true;
         } else if (n.apps && n.apps.length) v = { k: 'app', args: [conv(n.apps[0][0]), conv(n.apps[0][1])] };
+        else if (n.minus && n.minus.length) v = { k: 'app', op: '⊖', args: [conv(n.minus[0][0]), conv(n.minus[0][1])] };
         else v = { k: 'atom', v: n.el ? `${n.t}(${n.el})` : n.t };
       } else if (n.f && n.f.size) {
         const feats = [];
@@ -607,7 +667,7 @@ const TFS = (() => {
   // English-ish morphology with irregular overrides
   function morph(stem, cls, G) {
     if (!cls || cls === '=' || cls === 'base') return stem;
-    const irr = G.irreg.get(`${stem}|${cls}`); if (irr) return irr;
+    const irr = G.irreg.get(`${stem}|${cls}`); if (irr) return irr === '*' ? null : irr; // '*': the form does not exist
     const suf = { '3sg': 's', pl: 's', past: 'ed', psp: 'ed', prp: 'ing', er: 'er' }[cls];
     if (cls.startsWith('+')) return addSuffix(stem, cls.slice(1));
     if (cls.endsWith('+')) return cls.slice(0, -1) + stem;
@@ -658,6 +718,7 @@ const TFS = (() => {
         const rt = toTFS(vv, G, { tags: new Map() });
         const inp = get(rt, 'INPUT'), out = get(rt, 'OUTPUT');
         if (!unify(inp, copy(lexTfs), G)) { lastErr = `input doesn't match: ${G.fail}`; continue; }
+        if (solveApps(inp, G) === false) { lastErr = `input doesn't match: ${G.fail}`; continue; } // e.g. ARG-ST ⟨[INDEX i]⟩ ⊕ A: find A
         let res;
         if (rule.kind === 'i') {
           const x = mk(TOP); x.f = new Map(D(inp).f || []);
@@ -667,11 +728,18 @@ const TFS = (() => {
           if (!expand(out, G)) { lastErr = G.fail; continue; }
           const inputNodes = nodesOf(inp);
           // nodes shared between input and output by tags are identities already
-          inherit(out, inp, G, new Set([...inputNodes].filter(n => nodesOf(out).has(n) && n !== D(out))));
+          const shared = new Set([...inputNodes].filter(n => nodesOf(out).has(n) && n !== D(out)));
+          if (rule.kind === 'p' && G.types.has('pi-rule')) {
+            // SWB pi-rule: word → word; HEAD / [1], MOD [A]; l-rule: SEM / [2], STOP-GAP [A]. Valence comes back from ARG-ST.
+            const P = G.paths;
+            if (G.types.has('word') && (!unify(out, mk('word'), G) || !expand(out, G))) { lastErr = G.fail; continue; }
+            for (const p of [P.HEAD, P.MOD, P.STOPGAP, ['SEM']]) { const iv = valAt(inp, p); if (iv) inherit(putPath(out, p, G), iv, G, shared); }
+            if (!expand(out, G)) { lastErr = G.fail; continue; }
+          } else inherit(out, inp, G, shared);
           res = D(out);
         }
         const stem = stemOf(inp, G);
-        if (stem) setForm(res, morph(stem, rule.morph, G), G);
+        if (stem) { const f = morph(stem, rule.morph, G); if (f === null) { lastErr = `${stem} has no ${rule.morph} form`; continue; } setForm(res, f, G); }
         if (!expand(res, G)) { lastErr = G.fail; continue; }
         // detach from the rule's INPUT so the result stands alone
         return { tfs: copy(res) };
@@ -680,19 +748,29 @@ const TFS = (() => {
     return { err: lastErr || 'rule does not apply' };
   }
   // every word the lexicon + rules produce
-  function generateWords(G, limit = 600) {
+  function generateWords(G, limit = 3000) {
     const words = [];
     const isWord = n => G.types.has('word') && G.sub(D(n).t, 'word');
     const isLex = n => !isWord(n);
+    // returns the finished word (defaults filled) so post-inflectional rules can take it as input
     const finish = (tfs, chain, entry) => {
       const n = copy(tfs);
-      if (!expand(n, G)) return;
+      if (!expand(n, G)) return null;
       fillDefaults(n, G);
-      if (!expand(n, G)) return;
-      if (G.principles.caseC && isWord(n) && caseConstraint(n, G).length) return;
-      if (G.principles.leafTypes && unresolvable(n, G)) return;
+      if (!expand(n, G)) return null;
+      if (G.principles.caseC && isWord(n) && caseConstraint(n, G).length) return null;
+      if (G.principles.leafTypes && unresolvable(n, G)) return null;
       const form = stemOf(n, G) || entry.name;
-      words.push({ form, tfs: D(n), chain, entry: entry.name, variant: entry.variant });
+      // COMPS = B ⊖ C, GAP = C: the plain reading first, then one per complement left as a gap
+      const choices = gapChoices(D(n), G);
+      for (const g of choices) {
+        const t = D(g.tfs);
+        const gp = valAt(t, G.paths.GAP); const gap = !!(gp && listArr(gp, G).items.length);
+        words.push({ form, tfs: t, chain: g.gap.length ? [...chain, `gap ${g.gap.map(k => k + 1).join(',')}`] : chain, entry: entry.name, variant: entry.variant, gap });
+      }
+      // post-inflectional rules take the plain reading (no complement gapped)
+      const plain = choices.find(g => !g.gap.length);
+      return plain ? D(plain.tfs) : null;
     };
     for (const e of G.lexicon) {
       if (words.length >= limit) break;
@@ -713,8 +791,18 @@ const TFS = (() => {
         const a = applyRule(r, lx.tfs, G);
         if (!a.tfs) continue;
         const chain = [...lx.chain, r.name];
-        finish(a.tfs, chain, e);
-        for (const pr of G.rules.filter(r2 => r2.kind === 'p')) { const b = applyRule(pr, a.tfs, G); if (b.tfs) finish(b.tfs, [...chain, pr.name], e); }
+        const done = finish(a.tfs, chain, e); if (!done) continue;
+        // post-inflectional rules (word → word, defaults already resolved), up to two in a row
+        let front = [{ tfs: done, chain }];
+        for (let depth = 0; depth < 2 && front.length; depth++) {
+          const nx = [];
+          for (const w of front) for (const pr of G.rules.filter(r2 => r2.kind === 'p')) {
+            if (w.chain.includes(pr.name)) continue;
+            const b = applyRule(pr, w.tfs, G); if (!b.tfs) continue;
+            const d2 = finish(b.tfs, [...w.chain, pr.name], e); if (d2) nx.push({ tfs: d2, chain: [...w.chain, pr.name] });
+          }
+          front = nx;
+        }
       }
     }
     return words;
@@ -739,6 +827,8 @@ const TFS = (() => {
     const sch = SCHEMATA.find(s => s.id === schemaId);
     const M = mk(G.types.has(sch.type) ? sch.type : G.types.has('phrase') ? 'phrase' : TOP);
     const u = (a, b, what) => { if (!unify(a, b, G)) throw new TfsError(`${what}: ${G.fail}`); };
+    // grammars with STOP-GAP (SWB Appendix A): the GAP Principle subtracts the head's STOP-GAP
+    const stopGap = !!(pr.gap && P.STOPGAP && G.types.has('syn-cat') && G.appropriate('syn-cat', P.STOPGAP[P.STOPGAP.length - 1]));
     try {
       if (!expand(M, G)) return fail(G.fail);
       const vset = new Set();
@@ -757,15 +847,26 @@ const TFS = (() => {
         if (!ls.items.length) return fail('the head takes no specifier');
         const lc = listArr(at(H, P.COMPS), G); if (lc.items.length) return fail('the head still wants complements');
         u(ls.items[0], NH[0], 'specifier'); u(at(M, P.SPR), mk('elist'), 'SPR'); vset.add('SPR');
+        if (stopGap) u(at(H, P.STOPGAP), mk('elist'), 'Head-Specifier: the head\'s STOP-GAP must be ⟨ ⟩');
       } else if (schemaId === 'hd-mod') {
         if (NH.length !== 1) return fail('Head-Modifier: one modifier');
         const lm = listArr(at(NH[0], P.MOD), G);
         if (!lm.items.length) return fail('the non-head is not a modifier (empty MOD)');
         u(lm.items[0], H, 'MOD');
+        if (stopGap) { u(at(H, P.STOPGAP), mk('elist'), 'Head-Modifier: the head\'s STOP-GAP must be ⟨ ⟩'); u(at(NH[0], P.COMPS), mk('elist'), 'Head-Modifier: the modifier still wants complements'); u(at(H, P.COMPS), mk('elist'), 'Head-Modifier: the head still wants complements'); }
       } else if (schemaId === 'hd-fill') {
         if (NH.length !== 1 || headIdx !== 1) return fail('Head-Filler: filler, then the head');
         const lg = listArr(at(H, P.GAP), G); if (!lg.items.length) return fail('the head has an empty GAP');
-        u(lg.items[0], NH[0], 'filler'); u(at(M, P.GAP), listOf(lg.items.slice(1), lg.tail), 'GAP'); vset.add('GAP');
+        u(lg.items[0], NH[0], 'filler');
+        if (stopGap) {
+          // (6) [phrase] → [1][GAP ⟨ ⟩]  H[HEAD verb[FORM fin], SPR ⟨ ⟩, COMPS ⟨ ⟩, STOP-GAP ⟨[1]⟩, GAP ⟨[1]⟩]
+          if (lg.items.length !== 1 || !lg.closed) return fail('Head-Filler: the head must have exactly one gap');
+          u(at(NH[0], P.GAP), mk('elist'), 'the filler has a gap of its own');
+          u(at(H, P.STOPGAP), listOf([NH[0]]), 'STOP-GAP');
+          u(at(H, P.SPR), mk('elist'), 'the head still wants its specifier'); u(at(H, P.COMPS), mk('elist'), 'the head still wants complements');
+          if (G.types.has('verb')) u(at(H, P.HEAD), mk('verb'), 'Head-Filler: the head is verbal');
+          if (G.types.has('fin')) u(at(H, P.FORM), mk('fin'), 'Head-Filler: the head is finite');
+        } else { u(at(M, P.GAP), listOf(lg.items.slice(1), lg.tail), 'GAP'); vset.add('GAP'); }
       } else if (schemaId === 'coord') {
         const isConj = d => G.types.has('conj') && G.sub(D(at(d, P.HEAD)).t, 'conj');
         const conjs = dtrs.filter(d => !isConj(d)), cw = dtrs.find(isConj);
@@ -777,6 +878,7 @@ const TFS = (() => {
           u(at(M, P.INDEX), at(cw, P.INDEX), 'Coordination (INDEX)');
           const rs = listArr(at(cw, P.RESTR), G);
           if (rs.items.length) u(at(rs.items[0], ['ARGS']), listOf(conjs.map(c => at(c, P.INDEX)), mk('elist')), 'Coordination (ARGS)');
+          if (pr.gap && G.appropriate(D(at(M, ['SYN'])).t, P.GAP[P.GAP.length - 1])) { for (const c of conjs) u(at(M, P.GAP), at(c, P.GAP), 'Coordination (GAP)'); vset.add('GAP'); }
         } else u(at(M, P.HEAD), at(conjs[0], P.HEAD), 'HEAD');
         vset.add('SPR'); vset.add('COMPS');
       } else if (schemaId === 'hd-only') {
@@ -790,7 +892,14 @@ const TFS = (() => {
       const appendAll = (path, nodes) => nodes.reduceRight((acc, d) => { const r = mk('list'); r.apps = [[at(d, path), acc]]; return r; }, mk('elist'));
       if (pr.scp) u(at(M, P.RESTR), appendAll(P.RESTR, dtrs), 'Semantic Compositionality');
       if (pr.phon) u(at(M, P.PHON), appendAll(P.PHON, dtrs), 'PHON');
-      if (pr.gap && !vset.has('GAP') && G.appropriate(D(M).t, P.GAP[0])) u(at(M, P.GAP), appendAll(P.GAP, dtrs), 'GAP Principle');
+      if (pr.gap && !vset.has('GAP') && G.appropriate(D(M).t, P.GAP[0])) {
+        if (stopGap && schemaId !== 'coord') {
+          // (75) GAP = (A1 ⊕ … ⊕ An) ⊖ A0, where A0 is the head's STOP-GAP (⟨ ⟩ unless the head says otherwise)
+          const sg = at(H, P.STOPGAP); if (!listArr(sg, G).closed && !D(sg).apps && !D(sg).minus) { const l = listArr(sg, G); if (!l.items.length) u(sg, mk('elist'), 'STOP-GAP'); }
+          const r = mk('list'); r.minus = [[appendAll(P.GAP, dtrs), sg]];
+          u(at(M, P.GAP), r, 'GAP Principle');
+        } else u(at(M, P.GAP), appendAll(P.GAP, dtrs), 'GAP Principle');
+      }
       if (!expand(M, G)) return fail(G.fail);
       fillDefaults(M, G);
       if (pr.leafTypes) { const bad = unresolvable(M, G); if (bad) return fail(`no leaf type: ${bad}`); }
@@ -834,7 +943,7 @@ const TFS = (() => {
 
   /* ───────── principles stated over ARG-ST and coindexation (SWB ch. 9) ───────── */
   const valAt = (n, p) => { let c = D(n); for (const f of p) { c = c && get(c, f); c = c && D(c); if (!c) return null; } return c; };
-  const isNounish = (n, G) => { const h = valAt(n, G.paths.HEAD); return !!(h && G.types.has('noun') && G.sub(h.t, 'noun')); };
+  const isNounish = (n, G) => { const h = valAt(n, G.paths.HEAD); const t = G.types.has('nominal') ? 'nominal' : 'noun'; return !!(h && G.types.has(t) && G.sub(h.t, t)); };
   // Case Constraint: an outranked NP (any ARG-ST member after the first) is [CASE acc]
   function caseConstraint(w, G) {
     const out = []; const as = valAt(w, G.paths.ARGST); if (!as || !G.types.has('acc')) return out;
@@ -904,8 +1013,9 @@ const TFS = (() => {
   }
   // build the mother `mid` from daughters `cids` (in order); every root is copied together so sharing stays intact
   function userRules(G) { return [...G.types.keys()].filter(t => t !== 'rule' && G.sub(t, 'rule') && !(G.subs.get(t) || []).length); }
-  function buildAt(roots, mid, cids, G, headHint = null) {
-    const tries = [];
+  // accept(mother) → false when the result does not fit the node's label (NP vs NOM …): try the next rule, fall back to it at the end
+  function buildAt(roots, mid, cids, G, headHint = null, accept = null) {
+    const tries = []; let fallback = null;
     // 1. grammar rules written as types: rule & [ARGS <d1, d2, …>] — the rule itself is the mother
     for (const t of userRules(G)) {
       const memo = new Map(); const cp = new Map();
@@ -925,9 +1035,11 @@ const TFS = (() => {
       if (own && (!unify(rt, own, G) || !expand(rt, G))) { tries.push(`${t}: clashes with this node's own description — ${G.fail}`); continue; }
       const m = D(rt); if (m.f) m.f.delete('ARGS');
       cp.set(mid, m); for (const [id, x] of cp) cp.set(id, D(x));
-      return { roots: cp, schema: { id: t, name: t }, head: null };
+      const res = { roots: cp, schema: { id: t, name: t }, head: null };
+      if (accept && !accept(m)) { tries.push(`${t}: does not fit the node's label`); if (!fallback) fallback = res; continue; }
+      return res;
     }
-    if (G.principles.builtin === false) return { err: tries.join('\n') || 'no grammar rule (subtype of rule) applies' };
+    if (G.principles.builtin === false) return fallback || { err: tries.join('\n') || 'no grammar rule (subtype of rule) applies' };
     const heads = headHint != null ? [headHint] : cids.map((_, i) => i);
     for (const s of SCHEMATA) for (const h of heads) {
       if (G.principles.headOnly === false) { if (s.id === 'hd-only') continue; if (cids.length === 1 && s.id !== 'hd-comp') continue; }
@@ -943,9 +1055,11 @@ const TFS = (() => {
       if (own && !expand(r.mother, G)) { tries.push(`${s.name}: ${G.fail}`); continue; }
       cp.set(mid, D(r.mother));
       for (const [id, x] of cp) cp.set(id, D(x));
-      return { roots: cp, schema: s, head: h };
+      const res = { roots: cp, schema: s, head: h };
+      if (accept && !accept(D(r.mother))) { tries.push(`${s.name}: does not fit the node's label`); if (!fallback) fallback = res; continue; }
+      return res;
     }
-    return { err: tries.join('\n') || 'no schema applies' };
+    return fallback || { err: tries.join('\n') || 'no schema applies' };
   }
   function writeTree(roots, order, G, o = {}) {
     const ids = order.filter(id => roots.has(id));
